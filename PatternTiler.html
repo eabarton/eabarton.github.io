@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Tiler</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#1d2733; --muted:#5b6673; --desk:#d5dae1; --bar:#ffffff; --line:#c4cbd4;
+  --accent:#1f5fbf; --accent-ink:#ffffff; --warn:#9a4b00;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{ --ink:#e8ecf1; --muted:#9aa5b1; --desk:#14181d; --bar:#1f252c; --line:#38414b; --accent:#6aa3ff; --accent-ink:#0b1626; --warn:#ffb36b; }
+}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--desk);color:var(--ink);font:16px/1.45 'Atkinson Hyperlegible',system-ui,sans-serif}
+button,select,input{font:inherit;color:inherit}
+button{background:transparent;border:1px solid var(--line);border-radius:6px;padding:.4rem .8rem;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+select,input[type=number]{width:100%;padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--bar)}
+
+.bar{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.6rem 1rem;background:var(--bar);border-bottom:1px solid var(--line)}
+.bar h1{font-size:1.1rem;margin:0}
+.actions{margin-left:auto;display:flex;gap:.5rem;flex-wrap:wrap}
+
+.layout{display:grid;grid-template-columns:19rem minmax(0,1fr);gap:1.5rem;max-width:76rem;margin:0 auto;padding:1.5rem 1rem 4rem;align-items:start}
+@media (max-width:760px){.layout{grid-template-columns:1fr}}
+.panel{background:var(--bar);border:1px solid var(--line);border-radius:8px;padding:1rem;display:flex;flex-direction:column;gap:1rem}
+.field{display:flex;flex-direction:column;gap:.25rem}
+.field > span,legend{font-size:.9rem;color:var(--muted)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:.75rem}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:.5rem}
+details summary{cursor:pointer;color:var(--accent);font-size:.9rem}
+details .row{margin-top:.6rem}
+.help{margin:0;font-size:.85rem;color:var(--muted)}
+
+.stage{min-width:0;display:flex;flex-direction:column;gap:1rem}
+.empty{max-width:34rem;margin-top:6vh}
+.empty h2{font-size:2rem;line-height:1.15;margin:0 0 1rem}
+.empty p{margin:0 0 1rem;max-width:60ch}
+.empty .hint{color:var(--muted)}
+.preview-wrap{overflow-x:auto}
+#preview{display:block;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.stats{margin:0}
+.stats strong{font-weight:700}
+.warn{margin:0;color:var(--warn)}
+#status{position:fixed;left:50%;bottom:1rem;transform:translateX(-50%);max-width:90vw;padding:.5rem 1rem;border-radius:8px;background:var(--ink);color:var(--desk);display:none}
+#status.on{display:block}
+</style>
+</head>
+<body>
+
+<header class="bar">
+  <h1>PDF Tiler</h1>
+  <div class="actions">
+    <button id="open">Open PDF</button>
+    <button id="make" class="primary" disabled>Create tiled PDF</button>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="panel" aria-label="Tiling settings">
+    <div class="row">
+      <label class="field"><span>Paper</span>
+        <select id="paper"><option value="letter">Letter</option><option value="a4">A4</option></select>
+      </label>
+      <label class="field"><span>Orientation</span>
+        <select id="orient"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
+      </label>
+    </div>
+
+    <label class="field"><span>Units</span>
+      <select id="unit"><option value="in">Inches</option><option value="mm">Millimeters</option></select>
+    </label>
+
+    <fieldset>
+      <legend>Margins</legend>
+      <label class="field"><span>All sides</span><input type="number" id="mAll" min="0" step="0.05" value="0.5"></label>
+      <details>
+        <summary>Set each side separately</summary>
+        <div class="row">
+          <label class="field"><span>Top</span><input type="number" id="mT" min="0" step="0.05" value="0.5"></label>
+          <label class="field"><span>Right</span><input type="number" id="mR" min="0" step="0.05" value="0.5"></label>
+          <label class="field"><span>Bottom</span><input type="number" id="mB" min="0" step="0.05" value="0.5"></label>
+          <label class="field"><span>Left</span><input type="number" id="mL" min="0" step="0.05" value="0.5"></label>
+        </div>
+      </details>
+    </fieldset>
+
+    <div class="row">
+      <label class="field"><span>Scale (%)</span><input type="number" id="scale" min="5" max="1000" step="1" value="100"></label>
+      <label class="field"><span>Mark size</span><input type="number" id="mark" min="0.05" step="0.05" value="0.25"></label>
+    </div>
+
+    <label class="field" id="pageRow" hidden><span>Preview page</span><select id="pageSel"></select></label>
+
+    <p class="help">Each sheet shows the part of your document that fits inside its margins. A diamond sits on the middle of each edge of that area. Trim along the edges, butt the sheets together, and the half-diamonds join up.</p>
+  </aside>
+
+  <main class="stage">
+    <section class="empty" id="empty">
+      <h2>Split a PDF into printable tiles</h2>
+      <p>Open a PDF from your computer. It is cut into Letter or A4 sheets with the margins you set. Each sheet gets a faint label such as A1 (row letter, column number) in the center and a diamond registration mark on each edge, so you can line the printed sheets up.</p>
+      <p><button class="primary" id="openBig">Open a PDF</button></p>
+      <p class="hint">You can also drop a PDF anywhere on this page. The file stays in your browser and is never uploaded.</p>
+    </section>
+    <section id="viewer" hidden>
+      <p class="stats" id="stats"></p>
+      <p class="warn" id="warn" hidden></p>
+      <div class="preview-wrap"><canvas id="preview"></canvas></div>
+    </section>
+  </main>
+</div>
+
+<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+<div id="status" role="status" aria-live="polite"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+<script>
+/* ===================== Tiling core (no DOM) ===================== */
+const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } = PDFLib;
+
+const PAPER = { letter: [612, 792], a4: [595.28, 841.89] };   // points
+
+// 0 -> A, 25 -> Z, 26 -> AA ...
+function rowLabel(n) {
+  let s = '';
+  for (n += 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+
+// How a source page of displayed size (w, h) points divides into sheets.
+function layout(w, h, o) {
+  const cw = o.pageW - o.mL - o.mR, ch = o.pageH - o.mT - o.mB;
+  const tw = cw / o.scale, th = ch / o.scale;           // source points covered by one sheet
+  return {
+    cw, ch, tw, th,
+    cols: Math.max(1, Math.ceil(w / tw - 1e-6)),
+    rows: Math.max(1, Math.ceil(h / th - 1e-6)),
+  };
+}
+
+async function buildTiledPdf(srcBytes, o) {
+  const src = await PDFDocument.load(srcBytes);
+  const out = await PDFDocument.create();
+  const bold = await out.embedFont(StandardFonts.HelveticaBold);
+  const regular = await out.embedFont(StandardFonts.Helvetica);
+  const srcPages = src.getPages();
+  const s = o.scale, half = o.mark / 2;
+
+  for (let pi = 0; pi < srcPages.length; pi++) {
+    const sp = srcPages[pi];
+    const emb = await out.embedPage(sp);                 // embedded once, reused for every sheet
+    const rot = ((sp.getRotation().angle % 360) + 360) % 360;
+    const W = rot % 180 ? emb.height : emb.width;        // size as displayed (after /Rotate)
+    const H = rot % 180 ? emb.width : emb.height;
+    const L = layout(W, H, o);
+    const cx = o.mL + L.cw / 2, cy = o.mB + L.ch / 2;
+
+    for (let r = 0; r < L.rows; r++) {
+      for (let c = 0; c < L.cols; c++) {
+        const page = out.addPage([o.pageW, o.pageH]);
+
+        // Where the source page's displayed bottom-left corner lands on this sheet.
+        const X0 = o.mL - c * L.tw * s;
+        const Y0 = (o.pageH - o.mT) + r * L.th * s - H * s;
+        const pos = rot === 90 ? { x: X0, y: Y0 + H * s }
+                  : rot === 180 ? { x: X0 + W * s, y: Y0 + H * s }
+                  : rot === 270 ? { x: X0 + W * s, y: Y0 }
+                  : { x: X0, y: Y0 };
+
+        // Clip to the margin box so neighbouring tiles don't overlap.
+        page.pushOperators(pushGraphicsState(), rectangle(o.mL, o.mB, L.cw, L.ch), clip(), endPath());
+        page.drawPage(emb, { ...pos, xScale: s, yScale: s, rotate: degrees(-rot) });
+        page.pushOperators(popGraphicsState());
+
+        // Large, mostly transparent label in the center.
+        const label = rowLabel(r) + (c + 1);
+        const w1 = bold.widthOfTextAtSize(label, 1);
+        const size = Math.min(L.cw * 0.8 / w1, L.ch * 0.4, 400);
+        page.drawText(label, {
+          x: cx - (w1 * size) / 2, y: cy - size * 0.36,
+          size, font: bold, color: rgb(0.2, 0.2, 0.2), opacity: 0.16,
+        });
+        if (srcPages.length > 1) {
+          const t = `Page ${pi + 1} of ${srcPages.length}`;
+          page.drawText(t, {
+            x: cx - regular.widthOfTextAtSize(t, 14) / 2, y: cy - size * 0.36 - 26,
+            size: 14, font: regular, color: rgb(0.2, 0.2, 0.2), opacity: 0.35,
+          });
+        }
+
+        // Diamond registration marks centered on the middle of each edge of the margin box.
+        const centers = [
+          [cx, o.pageH - o.mT], [cx, o.mB], [o.mL, cy], [o.pageW - o.mR, cy],
+        ];
+        for (const [mx, my] of centers) {
+          page.drawSvgPath(`M 0 ${-half} L ${half} 0 L 0 ${half} L ${-half} 0 Z`, {
+            x: mx, y: my, color: rgb(0, 0, 0), borderColor: rgb(1, 1, 1), borderWidth: 0.5,
+          });
+        }
+      }
+    }
+  }
+  return out.save();
+}
+
+/* ===================== Page UI ===================== */
+if (typeof document !== 'undefined') (() => {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+  const $ = s => document.querySelector(s);
+  const fileEl = $('#file'), makeBtn = $('#make'), statusEl = $('#status');
+  const state = { bytes: null, name: '', doc: null, dims: [], base: null, pv: 1, unit: 'in' };
+
+  let flashTimer;
+  function flash(msg) {
+    statusEl.textContent = msg; statusEl.classList.add('on');
+    clearTimeout(flashTimer); flashTimer = setTimeout(() => statusEl.classList.remove('on'), 6000);
+  }
+
+  const ptPer = u => u === 'in' ? 72 : 72 / 25.4;
+  const fmt = pts => { const v = pts / ptPer(state.unit); return (state.unit === 'in' ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, ''); };
+
+  function readOpts() {
+    const f = ptPer($('#unit').value), num = id => parseFloat($('#' + id).value);
+    let [pageW, pageH] = PAPER[$('#paper').value];
+    if ($('#orient').value === 'landscape') [pageW, pageH] = [pageH, pageW];
+    const o = { pageW, pageH, mT: num('mT') * f, mR: num('mR') * f, mB: num('mB') * f, mL: num('mL') * f, scale: num('scale') / 100, mark: num('mark') * f };
+    const bad = [o.mT, o.mR, o.mB, o.mL, o.mark].some(v => !isFinite(v) || v < 0) || !isFinite(o.scale) || o.scale < 0.05;
+    if (bad) return { error: 'Enter a number for each margin, the scale (5% or more) and the mark size.' };
+    if (o.mL + o.mR > pageW - 72 || o.mT + o.mB > pageH - 72) return { error: 'The margins leave too little room on the page. Reduce them.' };
+    return o;
+  }
+
+  /* ----- opening ----- */
+  $('#open').onclick = $('#openBig').onclick = () => fileEl.click();
+  fileEl.onchange = () => { openFile(fileEl.files[0]); fileEl.value = ''; };
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('drop', e => {
+    e.preventDefault();
+    const f = [...e.dataTransfer.files].find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+    if (f) openFile(f); else flash('That file is not a PDF.');
+  });
+
+  async function openFile(file) {
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+      const dims = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+        dims.push({ w: vp.width, h: vp.height });
+      }
+      Object.assign(state, { bytes, name: file.name, doc, dims });
+      const sel = $('#pageSel');
+      sel.replaceChildren(...dims.map((_, i) => new Option('Page ' + (i + 1), i)));
+      $('#pageRow').hidden = dims.length < 2;
+      $('#empty').hidden = true; $('#viewer').hidden = false;
+      makeBtn.disabled = false;
+      await renderBase();
+    } catch (err) {
+      console.error(err);
+      flash("Couldn't open that file. It may be password-protected or damaged.");
+    }
+  }
+
+  /* ----- preview ----- */
+  async function renderBase() {
+    if (!state.doc) return;
+    const idx = +$('#pageSel').value || 0, d = state.dims[idx];
+    const page = await state.doc.getPage(idx + 1);
+    const maxW = Math.max(240, Math.min($('.stage').clientWidth, 760));
+    state.pv = maxW / d.w;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    const vp = page.getViewport({ scale: state.pv * dpr });
+    const base = document.createElement('canvas');
+    base.width = Math.floor(vp.width); base.height = Math.floor(vp.height);
+    await page.render({ canvasContext: base.getContext('2d'), viewport: vp }).promise;
+    state.base = base;
+    drawPreview();
+  }
+
+  function drawPreview() {
+    if (!state.base) return;
+    const o = readOpts(), idx = +$('#pageSel').value || 0, d = state.dims[idx];
+    const cv = $('#preview'), cssW = d.w * state.pv, cssH = d.h * state.pv;
+    cv.width = state.base.width; cv.height = state.base.height;
+    cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px';
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(state.base, 0, 0);
+    const warn = $('#warn'), stats = $('#stats');
+    if (o.error) { warn.textContent = o.error; warn.hidden = false; stats.textContent = ''; makeBtn.disabled = true; return; }
+    makeBtn.disabled = false;
+
+    const L = layout(d.w, d.h, o), pv = state.pv;
+    ctx.setTransform(cv.width / cssW, 0, 0, cv.width / cssW, 0, 0);
+
+    // Tile labels
+    for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) {
+      const x0 = c * L.tw * pv, y0 = r * L.th * pv;
+      const x1 = Math.min((c + 1) * L.tw * pv, cssW), y1 = Math.min((r + 1) * L.th * pv, cssH);
+      const fs = Math.max(10, Math.min((x1 - x0) * 0.45, (y1 - y0) * 0.3, 64));
+      ctx.font = `700 ${fs}px 'Atkinson Hyperlegible', system-ui, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const t = rowLabel(r) + (c + 1), tx = (x0 + x1) / 2, ty = (y0 + y1) / 2;
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.strokeText(t, tx, ty);
+      ctx.fillStyle = 'rgba(31,95,191,.55)'; ctx.fillText(t, tx, ty);
+    }
+    // Cut lines
+    ctx.strokeStyle = '#1f5fbf'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    for (let c = 1; c < L.cols; c++) { const x = c * L.tw * pv; ctx.moveTo(x, 0); ctx.lineTo(x, cssH); }
+    for (let r = 1; r < L.rows; r++) { const y = r * L.th * pv; ctx.moveTo(0, y); ctx.lineTo(cssW, y); }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Stats
+    const total = state.dims.reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
+    const paper = $('#paper').selectedOptions[0].text;
+    stats.innerHTML = `This page is <strong>${fmt(d.w)} × ${fmt(d.h)} ${state.unit}</strong>. At ${Math.round(o.scale * 100)}% it needs <strong>${L.cols} column${L.cols > 1 ? 's' : ''} × ${L.rows} row${L.rows > 1 ? 's' : ''}</strong> of ${paper} sheets. The whole file makes <strong>${total} sheet${total > 1 ? 's' : ''}</strong>.`;
+
+    const minM = Math.min(o.mT, o.mR, o.mB, o.mL);
+    if (minM < o.mark / 2 - 0.01) {
+      warn.textContent = `Some margins are smaller than half the mark size (${fmt(o.mark / 2)} ${state.unit}), so the marks will be cut off at the paper edge.`;
+      warn.hidden = false;
+    } else warn.hidden = true;
+  }
+
+  /* ----- settings ----- */
+  const sides = ['mT', 'mR', 'mB', 'mL'];
+  $('#mAll').addEventListener('input', () => { sides.forEach(id => $('#' + id).value = $('#mAll').value); drawPreview(); });
+  ['paper', 'orient', 'scale', 'mark', ...sides].forEach(id => $('#' + id).addEventListener('input', drawPreview));
+  $('#pageSel').addEventListener('change', renderBase);
+
+  $('#unit').addEventListener('change', () => {
+    const from = state.unit, to = $('#unit').value;
+    const conv = v => { const pts = v * ptPer(from), r = pts / ptPer(to); return to === 'in' ? Math.round(r * 100) / 100 : Math.round(r * 10) / 10; };
+    ['mAll', ...sides, 'mark'].forEach(id => { const el = $('#' + id); const v = parseFloat(el.value); if (isFinite(v)) el.value = conv(v); });
+    const step = to === 'in' ? 0.05 : 1;
+    ['mAll', ...sides, 'mark'].forEach(id => $('#' + id).step = step);
+    state.unit = to;
+    drawPreview();
+  });
+
+  let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(renderBase, 200); });
+
+  /* ----- create ----- */
+  makeBtn.onclick = async () => {
+    const o = readOpts();
+    if (o.error) { flash(o.error); return; }
+    const total = state.dims.reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
+    if (total > 300 && !confirm(`This will create ${total} sheets and may be slow. Continue?`)) return;
+    makeBtn.disabled = true; makeBtn.textContent = 'Creating…';
+    await new Promise(r => setTimeout(r, 30));
+    try {
+      const bytes = await buildTiledPdf(state.bytes, o);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = state.name.replace(/\.pdf$/i, '') + '-tiled.pdf';
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      flash(`Saved ${total} sheet${total > 1 ? 's' : ''} to your downloads.`);
+    } catch (err) {
+      console.error(err);
+      flash("Couldn't create the tiled PDF. The file may be encrypted or use features this tool can't read.");
+    } finally {
+      makeBtn.textContent = 'Create tiled PDF'; makeBtn.disabled = false;
+    }
+  };
+})();
+</script>
+</body>
+</html>
