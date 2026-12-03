@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Name Grouper</title>
+<title>Spot Sorter</title>
 <style>
 :root{--bg:#eef1f4;--surface:#fff;--ink:#1c2530;--muted:#5d6b7a;--line:#d3dae1;--accent:#0f6b7a;--accent-ink:#fff;--sel:#ffe9a8;--warn:#9a4a00;--chip:#f4f6f8}
 @media (prefers-color-scheme:dark){:root{--bg:#141a21;--surface:#1d252e;--ink:#e6ebf0;--muted:#98a5b3;--line:#33404d;--accent:#5cc3d3;--accent-ink:#0c2228;--sel:#6b5a1d;--warn:#f0a458;--chip:#26313c}}
@@ -33,7 +33,9 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .count{color:var(--muted);font-size:.85rem;white-space:nowrap}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:.9rem;cursor:pointer;user-select:none;max-width:100%;overflow-wrap:anywhere}
-.chip.sel{background:var(--sel);border-color:var(--warn)}
+.chip.sel{background:var(--sel);border-color:var(--warn);outline:2px solid var(--warn)}
+.chip.head{background:#ffe066;color:#111;font-weight:700;border-color:#c9a800}
+.star{border:0;background:none;padding:0 4px 0 0;cursor:pointer;color:inherit;font-size:1em;line-height:1}
 .pool{background:var(--bg)}
 .sticky{position:sticky;top:0;z-index:2;background:var(--surface);padding:10px 0;border-bottom:1px solid var(--line)}
 details{margin-top:8px}
@@ -42,7 +44,7 @@ summary{cursor:pointer}
 </head>
 <body>
 <main>
-<h1>Name Grouper</h1>
+<h1>Spot Sorter</h1>
 <p class="muted">Upload a CSV of names, remove duplicates, sort the names into groups, and download the result. Everything happens in your browser; nothing is uploaded.</p>
 
 <section class="panel">
@@ -60,12 +62,12 @@ summary{cursor:pointer}
   <h2>2. Sort names into groups</h2>
   <div class="sticky">
     <div class="row">
-      <label>Number of groups <input type="number" id="groupCount" min="1" max="100" value="3"></label>
+      <label>Number of groups <input type="number" id="groupCount" min="1" max="100" value="20"></label>
       <button id="selUnsorted">Select all unsorted</button>
       <button id="clearSel">Clear selection</button>
       <span id="selInfo" class="count"></span>
     </div>
-    <p class="muted" style="margin:8px 0 0">Click names to select them, then press “Move here” on a group. You can also drag a name onto a group.</p>
+    <p class="muted" style="margin:8px 0 0">Click names to select them, then press “Move here” on a group. You can also drag a name onto a group. The first name added to a group becomes its headliner automatically; use the ☆ next to another name to change it. The headliner always appears first.</p>
     <p id="progress" style="margin:4px 0 0;font-weight:600"></p>
   </div>
   <div class="box pool" id="pool" style="margin-top:12px">
@@ -77,9 +79,19 @@ summary{cursor:pointer}
 
 <section class="panel hidden" id="exporter">
   <h2>3. Download</h2>
-  <p class="muted">The CSV has two columns, Group and Name, ordered alphabetically by group and then by name.</p>
+  <p class="muted">Downloading creates two files: a CSV (Group, Name, Headliner; ordered by group, each headliner first) and a PNG image of the groups, eight across. Your browser may ask permission to download multiple files.</p>
+  <div class="row" style="margin:12px 0 4px">
+    <label>Banner image (optional) <input type="file" id="banner" accept="image/*"></label>
+    <button id="clearBanner" class="hidden">Remove banner</button>
+  </div>
+  <p id="bannerStatus" class="muted"></p>
   <p id="exportWarn" class="warn hidden"></p>
-  <button class="primary" id="download">Download CSV</button>
+  <button class="primary" id="download">Download CSV and image</button>
+  <div id="result" class="hidden" style="margin-top:14px">
+    <p id="resultMsg" class="muted"></p>
+    <div class="row"><button id="dlCsv">Download CSV again</button><button id="dlPng">Download image again</button></div>
+    <img id="preview" alt="Preview of the group image" style="max-width:100%;margin-top:10px;border:1px solid var(--line);border-radius:6px">
+  </div>
 </section>
 </main>
 
@@ -96,6 +108,7 @@ let groups=[];          // [{id,name|null}]
 let assign=new Map();   // name key -> group id
 let selected=new Set(); // name keys
 let nextId=1;
+let banner=null;   // optional banner Image
 
 function parseCSV(text){
   if(text.charCodeAt(0)===0xFEFF)text=text.slice(1);
@@ -176,7 +189,7 @@ function gidx(id){return groups.findIndex(g=>g.id===id)}
 function setGroupCount(n){
   n=Math.max(1,Math.min(100,Math.floor(n)||1));
   $('groupCount').value=n;
-  while(groups.length<n)groups.push({id:nextId++,name:null});
+  while(groups.length<n)groups.push({id:nextId++,name:null,headliner:null});
   if(groups.length>n){
     const removed=new Set(groups.slice(n).map(g=>g.id));
     groups=groups.slice(0,n);
@@ -187,20 +200,33 @@ function setGroupCount(n){
 }
 $('groupCount').addEventListener('change',()=>setGroupCount(+$('groupCount').value));
 
-function chip(n){
+function chip(n,g){
   const c=document.createElement('span');
-  c.className='chip'+(selected.has(n.key)?' sel':'');
-  c.textContent=n.label;c.draggable=true;c.tabIndex=0;
+  const isHead=!!g&&g.headliner===n.key;
+  c.className='chip'+(selected.has(n.key)?' sel':'')+(isHead?' head':'');
+  if(g){
+    const st=document.createElement('button');st.type='button';st.className='star';
+    st.textContent=isHead?'★':'☆';
+    st.setAttribute('aria-label',(isHead?'Headliner: ':'Make headliner: ')+n.label);
+    st.addEventListener('click',e=>{e.stopPropagation();if(!isHead){g.headliner=n.key;render()}});
+    st.addEventListener('keydown',e=>e.stopPropagation());
+    c.appendChild(st);
+  }
+  c.appendChild(document.createTextNode(n.label));c.draggable=true;c.tabIndex=0;
   c.setAttribute('role','button');c.setAttribute('aria-pressed',selected.has(n.key));
   const toggle=()=>{selected.has(n.key)?selected.delete(n.key):selected.add(n.key);render()};
   c.addEventListener('click',toggle);
-  c.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle()}});
+  c.addEventListener('keydown',e=>{if(e.target!==c)return;if(e.key==='Enter'||e.key===' '){e.preventDefault();toggle()}});
   c.addEventListener('dragstart',e=>{e.dataTransfer.setData('text/plain',n.key);e.dataTransfer.effectAllowed='move'});
   return c;
 }
 
 function move(keys,gid){
-  keys.forEach(k=>{gid===null?assign.delete(k):assign.set(k,gid)});
+  keys.forEach(k=>{
+    if(assign.get(k)===gid)return; // already there: keep its place in the add order
+    assign.delete(k);
+    if(gid!==null)assign.set(k,gid);
+  });
   keys.forEach(k=>selected.delete(k));
   render();
 }
@@ -217,7 +243,19 @@ function wireDrop(box,gid){
   });
 }
 
+function ordered(g,arr){
+  const m=arr.slice().sort((x,y)=>cmp(x.label,y.label));
+  const i=m.findIndex(n=>n.key===g.headliner);
+  if(i>0)m.unshift(m.splice(i,1)[0]);
+  return m;
+}
+
 function render(){
+  // every group with names needs a headliner: keep the current one while it is still
+  // in the group, otherwise use the name that was added to the group first
+  const firstAdded=new Map();
+  for(const [k,id] of assign)if(!firstAdded.has(id))firstAdded.set(id,k);
+  groups.forEach(g=>{if(!g.headliner||assign.get(g.headliner)!==g.id)g.headliner=firstAdded.get(g.id)||null});
   const byGroup=new Map(groups.map(g=>[g.id,[]]));
   const unsorted=[];
   names.forEach(n=>{const id=assign.get(n.key);(byGroup.has(id)?byGroup.get(id):unsorted).push(n)});
@@ -241,7 +279,7 @@ function render(){
     const btn=document.createElement('button');btn.textContent='Move here';
     btn.addEventListener('click',()=>moveSelected(g.id));
     const chips=document.createElement('div');chips.className='chips';
-    sortNames(byGroup.get(g.id)).forEach(n=>chips.appendChild(chip(n)));
+    ordered(g,byGroup.get(g.id)).forEach(n=>chips.appendChild(chip(n,g)));
     box.append(head,btn,chips);
     wireDrop(box,g.id);host.appendChild(box);
   });
@@ -263,9 +301,10 @@ function updateStatus(unsortedCount){
   const labels=groups.map((g,i)=>gname(g,i).toLowerCase());
   const dupGroup=labels.length!==new Set(labels).size;
   const msgs=[];
-  if(unsortedCount)msgs.push(`${unsortedCount} name${unsortedCount===1?' is':'s are'} still unsorted and will be listed under “Unsorted”.`);
+  if(unsortedCount)msgs.push(`Sort the remaining ${unsortedCount} name${unsortedCount===1?'':'s'} to enable the download.`);
   if(dupGroup)msgs.push('Two or more groups share the same name, so they will look like one group in the CSV.');
   $('exportWarn').textContent=msgs.join(' ');
+  $('download').disabled=unsortedCount>0;
   $('exportWarn').classList.toggle('hidden',!msgs.length);
 }
 
@@ -275,24 +314,148 @@ $('selUnsorted').addEventListener('click',()=>{
 $('clearSel').addEventListener('click',()=>{selected.clear();render()});
 
 const csvCell=s=>/[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+const unsortedCount=()=>names.filter(n=>!groups.some(g=>g.id===assign.get(n.key))).length;
+
+// Groups in alphabetical order; each group's members with the headliner first, then A-Z
+function groupedData(){
+  return groups.map((g,i)=>({g,i,name:gname(g,i)}))
+    .sort((a,b)=>cmp(a.name,b.name)||a.i-b.i)
+    .map(({g,name})=>({name,members:ordered(g,names.filter(n=>assign.get(n.key)===g.id))
+      .map(n=>({label:n.label,head:n.key===g.headliner}))}));
+}
+
+function roundRect(ctx,x,y,w,h,r){ctx.beginPath();if(ctx.roundRect)ctx.roundRect(x,y,w,h,r);else ctx.rect(x,y,w,h)}
+
+function drawImage(data){
+  const W=2400,PAD=40,GAP=24,COLS=8,BP=14,LH=30,FS=22,IG=4,MAXB=480;
+  const colW=(W-2*PAD-(COLS-1)*GAP)/COLS,textW=colW-2*BP;
+  const font=w=>`${w} ${FS}px system-ui,-apple-system,"Segoe UI",sans-serif`;
+  const mc=document.createElement('canvas').getContext('2d');
+  const wrap=(text,w)=>{
+    mc.font=font(w);
+    const out=[],fit=t=>mc.measureText(t).width<=textW;
+    let line='';
+    for(const word of text.split(' ')){
+      const t=line?line+' '+word:word;
+      if(fit(t)){line=t;continue}
+      if(line){out.push(line);line=''}
+      let chunk='';
+      for(const ch of word){if(fit(chunk+ch))chunk+=ch;else{if(chunk)out.push(chunk);chunk=ch}}
+      line=chunk;
+    }
+    if(line)out.push(line);
+    return out;
+  };
+  const boxes=data.filter(g=>g.members.length).map(g=>{
+    const items=g.members.map(m=>{const lines=wrap(m.label,m.head?700:400);return{lines,head:m.head,h:lines.length*LH+8}});
+    return{items,h:2*BP+items.reduce((t,i)=>t+i.h,0)+IG*(items.length-1)};
+  });
+  const rows=[];
+  for(let i=0;i<boxes.length;i+=COLS)rows.push(boxes.slice(i,i+COLS));
+  let bh=0,sc=1,sy=0,sh=0;
+  if(banner){sc=W/banner.w;sh=Math.min(banner.h,MAXB/sc);sy=(banner.h-sh)/2;bh=Math.round(sh*sc)}
+  let H=bh+PAD;
+  rows.forEach((r,i)=>{H+=Math.max(...r.map(b=>b.h))+(i?GAP:0)});
+  H+=PAD;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;
+  const ctx=cv.getContext('2d');
+  ctx.fillStyle='#ffffff';ctx.fillRect(0,0,W,H);
+  if(banner)ctx.drawImage(banner.src,0,sy,banner.w,sh,0,0,W,bh);
+  ctx.textBaseline='middle';
+  let y=bh+PAD,placed=0;
+  rows.forEach(r=>{
+    const rh=Math.max(...r.map(b=>b.h));
+    r.forEach((b,c)=>{
+      const x=PAD+c*(colW+GAP);
+      ctx.fillStyle='#f3f6f9';ctx.strokeStyle='#8b98a5';ctx.lineWidth=2;
+      roundRect(ctx,x,y,colW,rh,10);ctx.fill();ctx.stroke();
+      let iy=y+BP;
+      b.items.forEach(it=>{
+        if(it.head){ctx.fillStyle='#ffe066';roundRect(ctx,x+BP-6,iy,textW+12,it.h,6);ctx.fill()}
+        ctx.font=font(it.head?700:400);ctx.fillStyle='#16202a';
+        it.lines.forEach((ln,k)=>ctx.fillText(ln,x+BP,iy+4+LH*k+LH/2));
+        iy+=it.h+IG;placed++;
+      });
+    });
+    y+=rh+GAP;
+  });
+  if(placed!==names.length)return null;
+  const b64=cv.toDataURL('image/png').split(',')[1]||'';
+  if(!b64)return null;
+  const bin=atob(b64),u8=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);
+  return new Blob([u8],{type:'image/png'});
+}
+
+function save(blob,name){
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=name;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+
+function setBanner(src,w,h,f){
+  banner={src,w,h};
+  $('bannerStatus').textContent='Banner loaded: '+f.name;
+  $('clearBanner').classList.remove('hidden');
+}
+function bannerFailed(f){
+  banner=null;
+  $('bannerStatus').textContent=`That file (${f.type||'unknown type'}, ${Math.round(f.size/1024)} KB) could not be read as an image by this browser. Try re-saving it as a standard PNG or JPG.`;
+}
+$('banner').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;
+  // fallback: read the file as a data URL (works where blob: image URLs are blocked)
+  const viaDataUrl=()=>{
+    const r=new FileReader();
+    r.onerror=()=>bannerFailed(f);
+    r.onload=()=>{
+      const img=new Image();
+      img.onload=()=>img.naturalWidth?setBanner(img,img.naturalWidth,img.naturalHeight,f):bannerFailed(f);
+      img.onerror=()=>bannerFailed(f);
+      img.src=r.result;
+    };
+    r.readAsDataURL(f);
+  };
+  if(window.createImageBitmap)createImageBitmap(f).then(bm=>setBanner(bm,bm.width,bm.height,f)).catch(viaDataUrl);
+  else viaDataUrl();
+});
+$('clearBanner').addEventListener('click',()=>{
+  banner=null;$('banner').value='';$('bannerStatus').textContent='';$('clearBanner').classList.add('hidden');
+});
+
+let lastCsv=null,lastPng=null,previewUrl=null;
+function showResult(){
+  $('result').classList.remove('hidden');
+  if(previewUrl){URL.revokeObjectURL(previewUrl);previewUrl=null}
+  $('preview').classList.toggle('hidden',!lastPng);
+  $('dlPng').classList.toggle('hidden',!lastPng);
+  if(lastPng){const r=new FileReader();r.onload=()=>{$('preview').src=r.result};r.readAsDataURL(lastPng)}
+  $('resultMsg').textContent=lastPng
+    ?'The CSV and image were sent to your browser. If it blocked the second download, use the buttons below.'
+    :'The CSV was saved, but the image could not be created. It may be too large for this browser.';
+}
+$('dlCsv').addEventListener('click',()=>{if(lastCsv)save(lastCsv,'grouped-names.csv')});
+$('dlPng').addEventListener('click',()=>{if(lastPng)save(lastPng,'grouped-names.png')});
 
 $('download').addEventListener('click',()=>{
-  const out=[];
-  names.forEach(n=>{
-    const i=gidx(assign.get(n.key));
-    out.push([i>=0?gname(groups[i],i):'Unsorted',n.label]);
-  });
-  // Safety check: every unique name must appear exactly once in the output
-  const outNames=new Set(out.map(r=>r[1].toLowerCase()));
-  if(out.length!==names.length||outNames.size!==names.length){
-    alert('Download stopped: the export did not match the name list, so no file was made. Please reload and try again.');return;
+  if(unsortedCount()){updateStatus();return}
+  const data=groupedData();
+  if(data.some(g=>g.members.length&&!g.members.some(m=>m.head))){
+    alert('Download stopped: every group needs a headliner. Please choose one with the ☆ button.');return;
   }
-  out.sort((a,b)=>cmp(a[0],b[0])||cmp(a[1],b[1]));
-  const csv='\uFEFF'+[['Group','Name'],...out].map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
-  const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
-  const a=document.createElement('a');a.href=url;a.download='grouped-names.csv';
-  document.body.appendChild(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const out=[];
+  data.forEach(g=>g.members.forEach(m=>out.push([g.name,m.label,m.head?'Yes':'No'])));
+  // Safety check: every unique name must appear exactly once in the output
+  if(out.length!==names.length||new Set(out.map(r=>r[1].toLowerCase())).size!==names.length){
+    alert('Download stopped: the export did not match the name list, so no files were made. Please reload and try again.');return;
+  }
+  const csv='\uFEFF'+[['Group','Name','Headliner'],...out].map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
+  lastCsv=new Blob([csv],{type:'text/csv;charset=utf-8'});
+  try{lastPng=drawImage(data)}catch(err){console.error(err);lastPng=null}
+  save(lastCsv,'grouped-names.csv');
+  if(lastPng)setTimeout(()=>save(lastPng,'grouped-names.png'),300);
+  showResult();
 });
 })();
 </script>
