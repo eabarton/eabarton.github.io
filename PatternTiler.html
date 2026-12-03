@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PDF Tiler</title>
+<title>Print Tiler</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
@@ -25,6 +25,7 @@ button:disabled{opacity:.45;cursor:default}
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:700}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 select,input[type=number]{width:100%;padding:.35rem .5rem;border:1px solid var(--line);border-radius:6px;background:var(--bar)}
+[hidden]{display:none !important}
 
 .bar{position:sticky;top:0;z-index:10;display:flex;flex-wrap:wrap;gap:.5rem 1rem;align-items:center;padding:.6rem 1rem;background:var(--bar);border-bottom:1px solid var(--line)}
 .bar h1{font-size:1.1rem;margin:0}
@@ -39,6 +40,8 @@ select,input[type=number]{width:100%;padding:.35rem .5rem;border:1px solid var(-
 fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:.5rem}
 details summary{cursor:pointer;color:var(--accent);font-size:.9rem}
 details .row{margin-top:.6rem}
+.check{display:flex;align-items:center;gap:.5rem}
+.check input{width:1.1rem;height:1.1rem;accent-color:var(--accent)}
 .help{margin:0;font-size:.85rem;color:var(--muted)}
 
 .stage{min-width:0;display:flex;flex-direction:column;gap:1rem}
@@ -58,9 +61,9 @@ details .row{margin-top:.6rem}
 <body>
 
 <header class="bar">
-  <h1>PDF Tiler</h1>
+  <h1>Print Tiler</h1>
   <div class="actions">
-    <button id="open">Open PDF</button>
+    <button id="open">Open file</button>
     <button id="make" class="primary" disabled>Create tiled PDF</button>
   </div>
 </header>
@@ -96,20 +99,26 @@ details .row{margin-top:.6rem}
 
     <div class="row">
       <label class="field"><span>Scale (%)</span><input type="number" id="scale" min="5" max="1000" step="1" value="100"></label>
-      <label class="field"><span>Mark size</span><input type="number" id="mark" min="0.05" step="0.05" value="0.25"></label>
+      <label class="field"><span>Diamond size</span><input type="number" id="mark" min="0.05" step="0.05" value="0.25"></label>
     </div>
+
+    <label class="check"><input type="checkbox" id="crop" checked> Crop marks at the corners</label>
+
+    <label class="field" id="dpiRow" hidden><span>Image resolution (pixels per inch)</span>
+      <input type="number" id="dpi" min="10" max="2400" step="1" value="96">
+    </label>
 
     <label class="field" id="pageRow" hidden><span>Preview page</span><select id="pageSel"></select></label>
 
-    <p class="help">Each sheet shows the part of your document that fits inside its margins. A diamond sits on the middle of each edge of that area. Trim along the edges, butt the sheets together, and the half-diamonds join up.</p>
+    <p class="help">Each sheet shows the part of your file that fits inside its margins. A diamond sits on the middle of each edge of that area, and crop marks sit just outside each corner. Trim along the edges, butt the sheets together, and the half-diamonds join up.</p>
   </aside>
 
   <main class="stage">
     <section class="empty" id="empty">
-      <h2>Split a PDF into printable tiles</h2>
-      <p>Open a PDF from your computer. It is cut into Letter or A4 sheets with the margins you set. Each sheet gets a faint label such as A1 (row letter, column number) in the center and a diamond registration mark on each edge, so you can line the printed sheets up.</p>
-      <p><button class="primary" id="openBig">Open a PDF</button></p>
-      <p class="hint">You can also drop a PDF anywhere on this page. The file stays in your browser and is never uploaded.</p>
+      <h2>Split a file into printable tiles</h2>
+      <p>Open a PDF, an image (PNG, JPEG, WebP, GIF) or an SVG. It is cut into Letter or A4 sheets with the margins you set. Each sheet gets a faint label such as A1 (row letter, column number) in the center, a diamond registration mark on each edge, and crop marks at the corners, so you can line the printed sheets up.</p>
+      <p><button class="primary" id="openBig">Open a file</button></p>
+      <p class="hint">You can also drop a file anywhere on this page. It stays in your browser and is never uploaded.</p>
     </section>
     <section id="viewer" hidden>
       <p class="stats" id="stats"></p>
@@ -119,7 +128,7 @@ details .row{margin-top:.6rem}
   </main>
 </div>
 
-<input type="file" id="file" accept="application/pdf,.pdf" hidden>
+<input type="file" id="file" accept="application/pdf,.pdf,image/*,.svg" hidden>
 <div id="status" role="status" aria-live="polite"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -129,6 +138,7 @@ details .row{margin-top:.6rem}
 const { PDFDocument, StandardFonts, rgb, degrees, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } = PDFLib;
 
 const PAPER = { letter: [612, 792], a4: [595.28, 841.89] };   // points
+const OUT_DPI = 300;                                          // resolution of image/SVG tiles in the output
 
 // 0 -> A, 25 -> Z, 26 -> AA ...
 function rowLabel(n) {
@@ -148,65 +158,136 @@ function layout(w, h, o) {
   };
 }
 
-async function buildTiledPdf(srcBytes, o) {
-  const src = await PDFDocument.load(srcBytes);
+/* ----- SVG sizing helpers ----- */
+const CSS_PX = { px: 1, pt: 96 / 72, pc: 16, in: 96, mm: 96 / 25.4, cm: 96 / 2.54, q: 96 / 101.6 };
+function parseLength(str) {
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(px|pt|pc|in|mm|cm|q)?\s*$/i.exec(str || '');
+  if (!m) return null;                                   // missing, or a percentage
+  const v = parseFloat(m[1]) * CSS_PX[(m[2] || 'px').toLowerCase()];
+  return v > 0 ? v : null;
+}
+// Natural size in CSS pixels plus the viewBox that maps user units onto it.
+function svgGeometry({ width, height, viewBox }) {
+  let vb = null;
+  if (viewBox) {
+    const n = viewBox.trim().split(/[\s,]+/).map(Number);
+    if (n.length === 4 && n.every(isFinite) && n[2] > 0 && n[3] > 0) vb = n;
+  }
+  let pxW = parseLength(width), pxH = parseLength(height);
+  if (!pxW && !pxH) { if (!vb) return null; pxW = vb[2]; pxH = vb[3]; }
+  else if (!pxW) { if (!vb) return null; pxW = pxH * vb[2] / vb[3]; }
+  else if (!pxH) { if (!vb) return null; pxH = pxW * vb[3] / vb[2]; }
+  return { pxW, pxH, vb: vb || [0, 0, pxW, pxH] };
+}
+// viewBox that shows only the region (X0, Y0, TW, TH) given in CSS pixels.
+function svgTileViewBox(g, X0, Y0, TW, TH) {
+  const ux = g.vb[2] / g.pxW, uy = g.vb[3] / g.pxH;
+  return [g.vb[0] + X0 * ux, g.vb[1] + Y0 * uy, TW * ux, TH * uy];
+}
+
+/* ----- Marks drawn on every sheet ----- */
+function drawCropMarks(page, o) {
+  const gap = 3, len = 18, black = rgb(0, 0, 0);
+  const corners = [
+    [o.mL, o.mB, -1, -1], [o.pageW - o.mR, o.mB, 1, -1],
+    [o.mL, o.pageH - o.mT, -1, 1], [o.pageW - o.mR, o.pageH - o.mT, 1, 1],
+  ];
+  for (const [x, y, dx, dy] of corners) {
+    const lenX = Math.min(len, (dx < 0 ? o.mL : o.mR) - gap);   // room in the side margin
+    const lenY = Math.min(len, (dy < 0 ? o.mB : o.mT) - gap);   // room in the top/bottom margin
+    if (lenX > 1) page.drawLine({ start: { x: x + dx * gap, y }, end: { x: x + dx * (gap + lenX), y }, thickness: 0.5, color: black });
+    if (lenY > 1) page.drawLine({ start: { x, y: y + dy * gap }, end: { x, y: y + dy * (gap + lenY) }, thickness: 0.5, color: black });
+  }
+}
+
+function decorate(page, o, L, fonts, label, note) {
+  const cx = o.mL + L.cw / 2, cy = o.mB + L.ch / 2, half = o.mark / 2;
+
+  // Large, mostly transparent label in the center.
+  const w1 = fonts.bold.widthOfTextAtSize(label, 1);
+  const size = Math.min(L.cw * 0.8 / w1, L.ch * 0.4, 400);
+  page.drawText(label, {
+    x: cx - (w1 * size) / 2, y: cy - size * 0.36,
+    size, font: fonts.bold, color: rgb(0.2, 0.2, 0.2), opacity: 0.16,
+  });
+  if (note) {
+    page.drawText(note, {
+      x: cx - fonts.regular.widthOfTextAtSize(note, 14) / 2, y: cy - size * 0.36 - 26,
+      size: 14, font: fonts.regular, color: rgb(0.2, 0.2, 0.2), opacity: 0.35,
+    });
+  }
+
+  // Diamond registration marks centered on the middle of each edge of the margin box.
+  const centers = [[cx, o.pageH - o.mT], [cx, o.mB], [o.mL, cy], [o.pageW - o.mR, cy]];
+  for (const [mx, my] of centers) {
+    page.drawSvgPath(`M 0 ${-half} L ${half} 0 L 0 ${half} L ${-half} 0 Z`, {
+      x: mx, y: my, color: rgb(0, 0, 0), borderColor: rgb(1, 1, 1), borderWidth: 0.5,
+    });
+  }
+  if (o.crop) drawCropMarks(page, o);
+}
+
+/*
+  source is one of:
+    { kind: 'pdf', bytes }
+    { kind: 'raster', w, h, nativePxPerPt, renderTile(x0, y0, w, h, outW, outH) -> { bytes, mime } }
+  For 'raster', w/h are the source size in points; a tile is the region (x0, y0, w, h) measured from the top-left.
+*/
+async function buildTiledPdf(source, o) {
   const out = await PDFDocument.create();
-  const bold = await out.embedFont(StandardFonts.HelveticaBold);
-  const regular = await out.embedFont(StandardFonts.Helvetica);
-  const srcPages = src.getPages();
-  const s = o.scale, half = o.mark / 2;
+  const fonts = {
+    bold: await out.embedFont(StandardFonts.HelveticaBold),
+    regular: await out.embedFont(StandardFonts.Helvetica),
+  };
+  const s = o.scale;
 
-  for (let pi = 0; pi < srcPages.length; pi++) {
-    const sp = srcPages[pi];
-    const emb = await out.embedPage(sp);                 // embedded once, reused for every sheet
-    const rot = ((sp.getRotation().angle % 360) + 360) % 360;
-    const W = rot % 180 ? emb.height : emb.width;        // size as displayed (after /Rotate)
-    const H = rot % 180 ? emb.width : emb.height;
-    const L = layout(W, H, o);
-    const cx = o.mL + L.cw / 2, cy = o.mB + L.ch / 2;
+  if (source.kind === 'pdf') {
+    const src = await PDFDocument.load(source.bytes);
+    const srcPages = src.getPages();
+    for (let pi = 0; pi < srcPages.length; pi++) {
+      const sp = srcPages[pi];
+      const emb = await out.embedPage(sp);               // embedded once, reused for every sheet
+      const rot = ((sp.getRotation().angle % 360) + 360) % 360;
+      const W = rot % 180 ? emb.height : emb.width;      // size as displayed (after /Rotate)
+      const H = rot % 180 ? emb.width : emb.height;
+      const L = layout(W, H, o);
+      const note = srcPages.length > 1 ? `Page ${pi + 1} of ${srcPages.length}` : '';
 
+      for (let r = 0; r < L.rows; r++) {
+        for (let c = 0; c < L.cols; c++) {
+          const page = out.addPage([o.pageW, o.pageH]);
+
+          // Where the source page's displayed bottom-left corner lands on this sheet.
+          const X0 = o.mL - c * L.tw * s;
+          const Y0 = (o.pageH - o.mT) + r * L.th * s - H * s;
+          const pos = rot === 90 ? { x: X0, y: Y0 + H * s }
+                    : rot === 180 ? { x: X0 + W * s, y: Y0 + H * s }
+                    : rot === 270 ? { x: X0 + W * s, y: Y0 }
+                    : { x: X0, y: Y0 };
+
+          // Clip to the margin box so neighbouring tiles don't overlap.
+          page.pushOperators(pushGraphicsState(), rectangle(o.mL, o.mB, L.cw, L.ch), clip(), endPath());
+          page.drawPage(emb, { ...pos, xScale: s, yScale: s, rotate: degrees(-rot) });
+          page.pushOperators(popGraphicsState());
+
+          decorate(page, o, L, fonts, rowLabel(r) + (c + 1), note);
+        }
+      }
+    }
+  } else {
+    const L = layout(source.w, source.h, o);
     for (let r = 0; r < L.rows; r++) {
       for (let c = 0; c < L.cols; c++) {
         const page = out.addPage([o.pageW, o.pageH]);
-
-        // Where the source page's displayed bottom-left corner lands on this sheet.
-        const X0 = o.mL - c * L.tw * s;
-        const Y0 = (o.pageH - o.mT) + r * L.th * s - H * s;
-        const pos = rot === 90 ? { x: X0, y: Y0 + H * s }
-                  : rot === 180 ? { x: X0 + W * s, y: Y0 + H * s }
-                  : rot === 270 ? { x: X0 + W * s, y: Y0 }
-                  : { x: X0, y: Y0 };
-
-        // Clip to the margin box so neighbouring tiles don't overlap.
-        page.pushOperators(pushGraphicsState(), rectangle(o.mL, o.mB, L.cw, L.ch), clip(), endPath());
-        page.drawPage(emb, { ...pos, xScale: s, yScale: s, rotate: degrees(-rot) });
-        page.pushOperators(popGraphicsState());
-
-        // Large, mostly transparent label in the center.
-        const label = rowLabel(r) + (c + 1);
-        const w1 = bold.widthOfTextAtSize(label, 1);
-        const size = Math.min(L.cw * 0.8 / w1, L.ch * 0.4, 400);
-        page.drawText(label, {
-          x: cx - (w1 * size) / 2, y: cy - size * 0.36,
-          size, font: bold, color: rgb(0.2, 0.2, 0.2), opacity: 0.16,
-        });
-        if (srcPages.length > 1) {
-          const t = `Page ${pi + 1} of ${srcPages.length}`;
-          page.drawText(t, {
-            x: cx - regular.widthOfTextAtSize(t, 14) / 2, y: cy - size * 0.36 - 26,
-            size: 14, font: regular, color: rgb(0.2, 0.2, 0.2), opacity: 0.35,
-          });
-        }
-
-        // Diamond registration marks centered on the middle of each edge of the margin box.
-        const centers = [
-          [cx, o.pageH - o.mT], [cx, o.mB], [o.mL, cy], [o.pageW - o.mR, cy],
-        ];
-        for (const [mx, my] of centers) {
-          page.drawSvgPath(`M 0 ${-half} L ${half} 0 L 0 ${half} L ${-half} 0 Z`, {
-            x: mx, y: my, color: rgb(0, 0, 0), borderColor: rgb(1, 1, 1), borderWidth: 0.5,
-          });
-        }
+        const x0 = c * L.tw, y0 = r * L.th;
+        const w = Math.min(L.tw, source.w - x0), h = Math.min(L.th, source.h - y0);   // partial tiles at the edge
+        // Never ask for more pixels than the source has, and never more than OUT_DPI.
+        const outW = Math.max(1, Math.round(Math.min(w * s * OUT_DPI / 72, w * source.nativePxPerPt)));
+        const outH = Math.max(1, Math.round(Math.min(h * s * OUT_DPI / 72, h * source.nativePxPerPt)));
+        const tile = await source.renderTile(x0, y0, w, h, outW, outH);
+        const img = tile.mime === 'image/jpeg' ? await out.embedJpg(tile.bytes) : await out.embedPng(tile.bytes);
+        page.drawImage(img, { x: o.mL, y: o.pageH - o.mT - h * s, width: w * s, height: h * s });
+        decorate(page, o, L, fonts, rowLabel(r) + (c + 1), '');
       }
     }
   }
@@ -219,7 +300,7 @@ if (typeof document !== 'undefined') (() => {
 
   const $ = s => document.querySelector(s);
   const fileEl = $('#file'), makeBtn = $('#make'), statusEl = $('#status');
-  const state = { bytes: null, name: '', doc: null, dims: [], base: null, pv: 1, unit: 'in' };
+  const state = { kind: null, name: '', bytes: null, doc: null, pdfDims: [], px: null, img: null, url: null, mime: 'image/png', svgRoot: null, geom: null, base: null, cssW: 1, unit: 'in' };
 
   let flashTimer;
   function flash(msg) {
@@ -229,71 +310,139 @@ if (typeof document !== 'undefined') (() => {
 
   const ptPer = u => u === 'in' ? 72 : 72 / 25.4;
   const fmt = pts => { const v = pts / ptPer(state.unit); return (state.unit === 'in' ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, ''); };
+  const dpiVal = () => Math.max(10, parseFloat($('#dpi').value) || 96);
+  // Source size(s) in points. Images and SVGs get their physical size from the resolution field.
+  const dims = () => state.kind === 'pdf' ? state.pdfDims : [{ w: state.px.w * 72 / dpiVal(), h: state.px.h * 72 / dpiVal() }];
 
   function readOpts() {
     const f = ptPer($('#unit').value), num = id => parseFloat($('#' + id).value);
     let [pageW, pageH] = PAPER[$('#paper').value];
     if ($('#orient').value === 'landscape') [pageW, pageH] = [pageH, pageW];
-    const o = { pageW, pageH, mT: num('mT') * f, mR: num('mR') * f, mB: num('mB') * f, mL: num('mL') * f, scale: num('scale') / 100, mark: num('mark') * f };
+    const o = { pageW, pageH, mT: num('mT') * f, mR: num('mR') * f, mB: num('mB') * f, mL: num('mL') * f, scale: num('scale') / 100, mark: num('mark') * f, crop: $('#crop').checked };
     const bad = [o.mT, o.mR, o.mB, o.mL, o.mark].some(v => !isFinite(v) || v < 0) || !isFinite(o.scale) || o.scale < 0.05;
-    if (bad) return { error: 'Enter a number for each margin, the scale (5% or more) and the mark size.' };
+    if (bad) return { error: 'Enter a number for each margin, the scale (5% or more) and the diamond size.' };
     if (o.mL + o.mR > pageW - 72 || o.mT + o.mB > pageH - 72) return { error: 'The margins leave too little room on the page. Reduce them.' };
     return o;
+  }
+
+  /* ----- image helpers ----- */
+  const loadImage = url => new Promise((res, rej) => {
+    const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not decode image')); i.src = url;
+  });
+  const newCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const canvasBytes = (cv, mime) => new Promise((res, rej) => cv.toBlob(async b => {
+    if (!b) return rej(new Error('Could not encode image'));
+    res({ bytes: new Uint8Array(await b.arrayBuffer()), mime });
+  }, mime, 0.92));
+
+  // Draws the SVG region `vb` (in the SVG's own units) into a canvas of wPx x hPx.
+  async function renderSvgRegion(root, vb, wPx, hPx) {
+    const el = root.cloneNode(true);
+    el.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    el.setAttribute('viewBox', vb.join(' '));
+    el.setAttribute('width', wPx); el.setAttribute('height', hPx);
+    el.setAttribute('preserveAspectRatio', 'none');
+    const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(el)], { type: 'image/svg+xml' }));
+    try {
+      const img = await loadImage(url);
+      const cv = newCanvas(wPx, hPx);
+      cv.getContext('2d').drawImage(img, 0, 0, wPx, hPx);
+      return cv;
+    } finally { URL.revokeObjectURL(url); }
   }
 
   /* ----- opening ----- */
   $('#open').onclick = $('#openBig').onclick = () => fileEl.click();
   fileEl.onchange = () => { openFile(fileEl.files[0]); fileEl.value = ''; };
   addEventListener('dragover', e => e.preventDefault());
-  addEventListener('drop', e => {
-    e.preventDefault();
-    const f = [...e.dataTransfer.files].find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (f) openFile(f); else flash('That file is not a PDF.');
-  });
+  addEventListener('drop', e => { e.preventDefault(); openFile(e.dataTransfer.files[0]); });
+
+  function kindOf(file) {
+    if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) return 'pdf';
+    if (file.type === 'image/svg+xml' || /\.svg$/i.test(file.name)) return 'svg';
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(file.name)) return 'raster';
+    return null;
+  }
 
   async function openFile(file) {
     if (!file) return;
+    const kind = kindOf(file);
+    if (!kind) { flash('Choose a PDF, an image (PNG, JPEG, WebP, GIF) or an SVG.'); return; }
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-      const dims = [];
-      for (let i = 1; i <= doc.numPages; i++) {
-        const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
-        dims.push({ w: vp.width, h: vp.height });
+      const next = { kind, name: file.name, bytes: null, doc: null, pdfDims: [], px: null, img: null, url: null, svgRoot: null, geom: null, mime: 'image/png' };
+
+      if (kind === 'pdf') {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+        for (let i = 1; i <= doc.numPages; i++) {
+          const vp = (await doc.getPage(i)).getViewport({ scale: 1 });
+          next.pdfDims.push({ w: vp.width, h: vp.height });
+        }
+        Object.assign(next, { bytes, doc });
+      } else if (kind === 'svg') {
+        const parsed = new DOMParser().parseFromString(await file.text(), 'image/svg+xml');
+        const root = parsed.documentElement;
+        if (parsed.querySelector('parsererror') || root.localName.toLowerCase() !== 'svg') throw new Error('Not a valid SVG');
+        const geom = svgGeometry({ width: root.getAttribute('width'), height: root.getAttribute('height'), viewBox: root.getAttribute('viewBox') });
+        if (!geom) { flash('This SVG has no usable width, height or viewBox, so its size is unknown.'); return; }
+        Object.assign(next, { svgRoot: root, geom, px: { w: geom.pxW, h: geom.pxH } });
+      } else {
+        const url = URL.createObjectURL(file);
+        let img;
+        try { img = await loadImage(url); } catch (e) { URL.revokeObjectURL(url); throw e; }
+        Object.assign(next, { img, url, px: { w: img.naturalWidth, h: img.naturalHeight }, mime: file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png' });
       }
-      Object.assign(state, { bytes, name: file.name, doc, dims });
+
+      if (state.url) URL.revokeObjectURL(state.url);
+      Object.assign(state, next, { base: null });
       const sel = $('#pageSel');
-      sel.replaceChildren(...dims.map((_, i) => new Option('Page ' + (i + 1), i)));
-      $('#pageRow').hidden = dims.length < 2;
+      sel.replaceChildren(...state.pdfDims.map((_, i) => new Option('Page ' + (i + 1), i)));
+      $('#pageRow').hidden = !(kind === 'pdf' && state.pdfDims.length > 1);
+      $('#dpiRow').hidden = kind === 'pdf';
       $('#empty').hidden = true; $('#viewer').hidden = false;
       makeBtn.disabled = false;
       await renderBase();
     } catch (err) {
       console.error(err);
-      flash("Couldn't open that file. It may be password-protected or damaged.");
+      flash(kind === 'pdf' ? "Couldn't open that file. It may be password-protected or damaged."
+                           : "Couldn't read that image. Try PNG, JPEG, WebP, GIF or SVG.");
     }
   }
 
   /* ----- preview ----- */
   async function renderBase() {
-    if (!state.doc) return;
-    const idx = +$('#pageSel').value || 0, d = state.dims[idx];
-    const page = await state.doc.getPage(idx + 1);
+    if (!state.kind) return;
+    const idx = state.kind === 'pdf' ? (+$('#pageSel').value || 0) : 0;
+    const d = dims()[idx];
     const maxW = Math.max(240, Math.min($('.stage').clientWidth, 760));
-    state.pv = maxW / d.w;
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const vp = page.getViewport({ scale: state.pv * dpr });
-    const base = document.createElement('canvas');
-    base.width = Math.floor(vp.width); base.height = Math.floor(vp.height);
-    await page.render({ canvasContext: base.getContext('2d'), viewport: vp }).promise;
-    state.base = base;
+    let base;
+    if (state.kind === 'pdf') {
+      const page = await state.doc.getPage(idx + 1);
+      const vp = page.getViewport({ scale: (maxW / d.w) * dpr });
+      base = newCanvas(Math.floor(vp.width), Math.floor(vp.height));
+      await page.render({ canvasContext: base.getContext('2d'), viewport: vp }).promise;
+    } else {
+      const bw = Math.floor(maxW * dpr), bh = Math.max(1, Math.floor(bw * state.px.h / state.px.w));
+      if (state.kind === 'svg') {
+        base = await renderSvgRegion(state.svgRoot, state.geom.vb, bw, bh);
+      } else {
+        base = newCanvas(bw, bh);
+        const ctx = base.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, bw, bh);
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(state.img, 0, 0, bw, bh);
+      }
+    }
+    state.base = base; state.cssW = maxW;
     drawPreview();
   }
 
   function drawPreview() {
     if (!state.base) return;
-    const o = readOpts(), idx = +$('#pageSel').value || 0, d = state.dims[idx];
-    const cv = $('#preview'), cssW = d.w * state.pv, cssH = d.h * state.pv;
+    const o = readOpts(), idx = state.kind === 'pdf' ? (+$('#pageSel').value || 0) : 0, d = dims()[idx];
+    const pv = state.cssW / d.w, cssW = state.cssW, cssH = d.h * pv;
+    const cv = $('#preview');
     cv.width = state.base.width; cv.height = state.base.height;
     cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px';
     const ctx = cv.getContext('2d');
@@ -302,8 +451,9 @@ if (typeof document !== 'undefined') (() => {
     if (o.error) { warn.textContent = o.error; warn.hidden = false; stats.textContent = ''; makeBtn.disabled = true; return; }
     makeBtn.disabled = false;
 
-    const L = layout(d.w, d.h, o), pv = state.pv;
-    ctx.setTransform(cv.width / cssW, 0, 0, cv.width / cssW, 0, 0);
+    const L = layout(d.w, d.h, o);
+    const k = cv.width / cssW;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
 
     // Tile labels
     for (let r = 0; r < L.rows; r++) for (let c = 0; c < L.cols; c++) {
@@ -325,21 +475,22 @@ if (typeof document !== 'undefined') (() => {
     ctx.setLineDash([]);
 
     // Stats
-    const total = state.dims.reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
+    const total = dims().reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
     const paper = $('#paper').selectedOptions[0].text;
-    stats.innerHTML = `This page is <strong>${fmt(d.w)} × ${fmt(d.h)} ${state.unit}</strong>. At ${Math.round(o.scale * 100)}% it needs <strong>${L.cols} column${L.cols > 1 ? 's' : ''} × ${L.rows} row${L.rows > 1 ? 's' : ''}</strong> of ${paper} sheets. The whole file makes <strong>${total} sheet${total > 1 ? 's' : ''}</strong>.`;
+    const noun = state.kind === 'pdf' ? 'page' : 'image';
+    stats.innerHTML = `This ${noun} is <strong>${fmt(d.w)} × ${fmt(d.h)} ${state.unit}</strong>${state.kind === 'pdf' ? '' : ` at ${dpiVal()} pixels per inch`}. At ${Math.round(o.scale * 100)}% it needs <strong>${L.cols} column${L.cols > 1 ? 's' : ''} × ${L.rows} row${L.rows > 1 ? 's' : ''}</strong> of ${paper} sheets. ${state.kind === 'pdf' ? 'The whole file' : 'The result'} makes <strong>${total} sheet${total > 1 ? 's' : ''}</strong>.`;
 
-    const minM = Math.min(o.mT, o.mR, o.mB, o.mL);
-    if (minM < o.mark / 2 - 0.01) {
-      warn.textContent = `Some margins are smaller than half the mark size (${fmt(o.mark / 2)} ${state.unit}), so the marks will be cut off at the paper edge.`;
-      warn.hidden = false;
-    } else warn.hidden = true;
+    // Warnings
+    const msgs = [], minM = Math.min(o.mT, o.mR, o.mB, o.mL);
+    if (minM < o.mark / 2 - 0.01) msgs.push(`Some margins are smaller than half the diamond size (${fmt(o.mark / 2)} ${state.unit}), so the diamonds will be cut off at the paper edge.`);
+    if (o.crop && minM < 11) msgs.push(`Some margins are under ${fmt(11)} ${state.unit}, which is too small to fit full crop marks.`);
+    warn.textContent = msgs.join(' '); warn.hidden = !msgs.length;
   }
 
   /* ----- settings ----- */
   const sides = ['mT', 'mR', 'mB', 'mL'];
   $('#mAll').addEventListener('input', () => { sides.forEach(id => $('#' + id).value = $('#mAll').value); drawPreview(); });
-  ['paper', 'orient', 'scale', 'mark', ...sides].forEach(id => $('#' + id).addEventListener('input', drawPreview));
+  ['paper', 'orient', 'scale', 'mark', 'dpi', 'crop', ...sides].forEach(id => $('#' + id).addEventListener('input', drawPreview));
   $('#pageSel').addEventListener('change', renderBase);
 
   $('#unit').addEventListener('change', () => {
@@ -355,18 +506,37 @@ if (typeof document !== 'undefined') (() => {
   let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(renderBase, 200); });
 
   /* ----- create ----- */
+  function makeSource() {
+    if (state.kind === 'pdf') return { kind: 'pdf', bytes: state.bytes };
+    const k = dpiVal() / 72;                                   // source pixels per point
+    const base = { kind: 'raster', w: state.px.w / k, h: state.px.h / k };
+    if (state.kind === 'svg') {
+      return { ...base, nativePxPerPt: Infinity, async renderTile(x0, y0, w, h, outW, outH) {
+        const vb = svgTileViewBox(state.geom, x0 * k, y0 * k, w * k, h * k);
+        return canvasBytes(await renderSvgRegion(state.svgRoot, vb, outW, outH), 'image/png');
+      } };
+    }
+    return { ...base, nativePxPerPt: k, async renderTile(x0, y0, w, h, outW, outH) {
+      const cv = newCanvas(outW, outH), ctx = cv.getContext('2d');
+      if (state.mime === 'image/jpeg') { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, outW, outH); }
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(state.img, x0 * k, y0 * k, w * k, h * k, 0, 0, outW, outH);
+      return canvasBytes(cv, state.mime);
+    } };
+  }
+
   makeBtn.onclick = async () => {
     const o = readOpts();
     if (o.error) { flash(o.error); return; }
-    const total = state.dims.reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
+    const total = dims().reduce((n, p) => { const l = layout(p.w, p.h, o); return n + l.cols * l.rows; }, 0);
     if (total > 300 && !confirm(`This will create ${total} sheets and may be slow. Continue?`)) return;
     makeBtn.disabled = true; makeBtn.textContent = 'Creating…';
     await new Promise(r => setTimeout(r, 30));
     try {
-      const bytes = await buildTiledPdf(state.bytes, o);
+      const bytes = await buildTiledPdf(makeSource(), o);
       const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
       const a = document.createElement('a');
-      a.href = url; a.download = state.name.replace(/\.pdf$/i, '') + '-tiled.pdf';
+      a.href = url; a.download = state.name.replace(/\.[^.]+$/, '') + '-tiled.pdf';
       document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
       flash(`Saved ${total} sheet${total > 1 ? 's' : ''} to your downloads.`);
