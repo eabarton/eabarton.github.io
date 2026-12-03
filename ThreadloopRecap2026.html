@@ -78,37 +78,31 @@
   summary{cursor:pointer;font-weight:600}
   summary:focus-visible{outline:3px solid var(--tape);outline-offset:1px}
   details textarea{min-height:90px;margin:8px 0}
-  .bmk{display:inline-block;padding:8px 14px;border:1.5px dashed var(--mat);border-radius:8px;
-    font-weight:600;color:var(--mat);text-decoration:none;cursor:grab}
-  details ol{margin:6px 0 10px;padding-left:20px;font-size:.9rem;color:var(--muted)}
   [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <header class="top">
   <h1>Sewn in 2026</h1>
-  <p>Paste links to your public Threadloop projects and get one collage of the cover photos.</p>
+  <p>Enter a Threadloop username to make a collage of that member’s 2026 projects.</p>
 </header>
 
 <main class="app">
   <section class="controls" aria-label="Collage settings">
-    <label for="manual">Project links</label>
-    <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/bethb/projects/first-sew-lagan-coat"></textarea>
-    <div class="buttons">
-      <button id="addLinks" class="primary" type="button">Add projects</button>
-    </div>
-    <p class="hint" id="findMsg">Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.</p>
-
+    <label for="username">Threadloop username</label>
+   <details>
+      <summary>Add projects by link</summary>
+      <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/bethb/projects/first-sew-lagan-coat"></textarea>
+      <button id="addLinks" type="button">Add links</button>
+    </details>
     <div id="picker" hidden>
       <div class="pickhead">
         <strong id="pickCount" aria-live="polite"></strong>
-        <span>
-          <button id="selAll" class="linkbtn" type="button">Select all</button>
-          <button id="selNone" class="linkbtn" type="button">Select none</button>
-          <button id="clearAll" class="linkbtn" type="button">Clear list</button>
-        </span>
+        <span><button id="selAll" class="linkbtn" type="button">Select all</button><button id="selNone" class="linkbtn" type="button">Select none</button></span>
       </div>
+      <p class="hint" id="dateNote" hidden></p>
       <ul id="plist" class="plist"></ul>
+      <details id="otherBox" hidden><summary id="otherSum"></summary><ul id="olist" class="plist"></ul></details>
     </div>
 
     <div class="buttons">
@@ -118,17 +112,7 @@
     </div>
     <p id="hint" hidden></p>
 
-    <details>
-      <summary>Collect all your links at once</summary>
-      <p class="hint">Threadloop only shows member and shared-project lists to logged-in members, so this page can’t look them up for you. This bookmark collects the links from a list you’re viewing instead.</p>
-      <ol>
-        <li>Drag the button below to your bookmarks bar.</li>
-        <li>Log in to Threadloop, open Shared projects and filter by your name under Members.</li>
-        <li>Click the bookmark. It copies every project link on that page. Repeat for each page of results.</li>
-        <li>Paste the links into the box above.</li>
-      </ol>
-      <a id="bm" class="bmk" href="#">Copy Threadloop project links</a>
-    </details>
+  
 
     <div class="options">
       <div class="field">
@@ -167,7 +151,7 @@
       </div>
       <div class="field wide">
         <label for="title">Title</label>
-        <input id="title" type="text" value="Sewn in 2026" maxlength="40">
+        <input id="title" type="text" value="2026 Sewing Highlights" maxlength="40">
       </div>
       <div class="field">
         <label for="subtitle">Subtitle</label>
@@ -183,7 +167,7 @@
   </section>
 
   <section class="stage" aria-label="Collage preview">
-    <div id="empty"><strong>Your collage shows up here</strong>Paste some project links, then choose Add projects.</div>
+    <div id="empty"><strong>Your collage shows up here</strong>Enter a list of public Threadloop projects to pull in cover photos</div>
     <canvas id="canvas" hidden role="img" aria-label="Collage of 2026 sewing project cover photos"></canvas>
   </section>
 </main>
@@ -196,8 +180,8 @@
   const FONT = '"Bricolage Grotesque"';
   const $ = s => document.querySelector(s);
   const el = {};
-  ['manual','addLinks','findMsg','picker','pickCount','selAll','selNone','clearAll','plist','bm',
-   'build','shuffle','download','hint','canvas','empty','layout','header','theme',
+  ['username','find','findMsg','picker','pickCount','selAll','selNone','dateNote','plist','olist','otherBox','otherSum',
+   'manual','addLinks','build','shuffle','download','hint','canvas','empty','layout','header','theme',
    'title','subtitle','name','rounded','captions'].forEach(id => el[id] = $('#' + id));
 
   const THEMES = {
@@ -215,6 +199,7 @@
 
   /* ---------- helpers ---------- */
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const YEAR = 2026, DISCOVER_MAX = 150;
   const byUrl = new Map();
 
   function parseLinks(text) {
@@ -223,7 +208,7 @@
     for (const raw of found) {
       try {
         const u = new URL(raw.replace(/[),.;]+$/, ''));
-        if (!/^(www\.)?threadloop\.app$/.test(u.hostname) || !/^\/members\/[^/]+\/projects\/[^/]+\/?$/.test(u.pathname)) continue;
+        if (!/^(www\.)?threadloop\.app$/.test(u.hostname) || !/\/projects\/[^/]+/.test(u.pathname)) continue;
         const k = 'https://threadloop.app' + u.pathname.replace(/\/$/, '');
         if (!seen.has(k)) { seen.add(k); out.push(k); }
       } catch {}
@@ -265,18 +250,39 @@
     }));
   }
 
+  // Creation date, only from explicit structured data. Returns null when the page doesn't say.
+  function pickDate(doc) {
+    const mv = sel => doc.querySelector(sel)?.getAttribute('content');
+    let v = mv('meta[property="article:published_time"]') || mv('meta[property="og:article:published_time"]') ||
+            mv('meta[name="date"]') || mv('meta[itemprop="datePublished"]') || mv('meta[itemprop="dateCreated"]');
+    if (!v) {
+      for (const sc of doc.querySelectorAll('script[type="application/ld+json"]')) {
+        try { const j = JSON.parse(sc.textContent), o = Array.isArray(j) ? j[0] : j; v = o?.datePublished || o?.dateCreated; if (v) break; } catch {}
+      }
+    }
+    if (!v) return null;
+    const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return { y: +m[1], text: `${m[1]}-${m[2]}-${m[3]}` };
+    const d = new Date(v);
+    return isNaN(d) ? null : { y: d.getUTCFullYear(), text: d.toISOString().slice(0, 10) };
+  }
+  const fmtDate = t => new Date(t + 'T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+
   async function loadMeta(p) {
     let html;
     try { html = await (await fetchResp(p.url)).text(); }
     catch (e) { throw new Error(e.status === 404 ? 'Page not found' : 'Couldn’t load the project page'); }
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const meta = n => doc.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.getAttribute('content');
+    const user = new URL(p.url).pathname.split('/')[2] || '';
     let title = (meta('og:title') || doc.title || '').replace(/\s*\|\s*Threadloop$/i, '').trim();
-    const t1 = title.replace(new RegExp(`\\s+by\\s+${esc(p.member)}$`, 'i'), '');
+    const t1 = title.replace(new RegExp(`\\s+by\\s+${esc(user)}$`, 'i'), '');
     title = t1 !== title ? t1 : title.replace(/\s+by\s+\S+$/, '');
     p.title = title.trim() || slugOf(p.url);
     const img = meta('og:image');
-    if (!img) throw new Error('No cover photo (the project may be private)');
+    const d = pickDate(doc);
+    p.year = d ? d.y : null; p.date = d ? d.text : null;
+    if (!img) throw new Error('No cover photo (may be private)');
     p.imageUrl = new URL(img, p.url).href;
   }
   async function metaTask(p) {
@@ -294,12 +300,13 @@
 
   /* ---------- project picker ---------- */
   const chosen = () => order.map(u => byUrl.get(u)).filter(p => p && p.checked && p.status === 'ok');
+  const anyDate = () => projects.some(p => p.year != null);
 
   function makeLi(p) {
     const li = document.createElement('li'); li.className = 'pitem';
     const lab = document.createElement('label');
     const cb = document.createElement('input'); cb.type = 'checkbox';
-    cb.addEventListener('change', () => { p.checked = cb.checked; selectionChanged(); });
+    cb.addEventListener('change', () => { p.checked = cb.checked; p.userSet = true; selectionChanged(); });
     const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
     const txt = document.createElement('span'); txt.className = 'ptxt';
     const t = document.createElement('b'), sm = document.createElement('small');
@@ -316,13 +323,30 @@
       : p.status !== 'ok' ? 'Reading project…'
       : p.fetching ? 'Fetching photo…'
       : p.imgFailed ? 'Couldn’t load the photo. Choose Build collage to retry.'
-      : `by ${p.member}`;
+      : p.date ? fmtDate(p.date) : 'Date unknown';
     e.li.classList.toggle('err', p.status === 'error' || !!p.imgFailed);
   }
   function renderPicker() {
     el.picker.hidden = !projects.length;
-    projects.forEach(p => refreshLi(p));
-    el.plist.replaceChildren(...projects.map(p => p.li.li));
+    const dated = anyDate(), main = [], other = [];
+    for (const p of projects) {
+      refreshLi(p);
+      p.other = p.status === 'ok' && dated && p.year != null && p.year !== YEAR;
+      (p.other ? other : main).push(p.li.li);
+    }
+    el.plist.replaceChildren(...main);
+    el.olist.replaceChildren(...other);
+    el.otherBox.hidden = !other.length;
+    el.otherSum.textContent = `Other years (${other.length})`;
+
+    const loading = projects.some(p => p.status === 'queued' || p.status === 'loading');
+    const ok = projects.filter(p => p.status === 'ok');
+    let note = '';
+    if (!loading && ok.length) {
+      if (!dated) note = `Threadloop doesn’t show creation dates on public project pages, so I can’t tell which projects are from ${YEAR}. All of them are ticked. Untick any you don’t want.`;
+      else { const unk = ok.filter(p => p.year == null).length; if (unk) note = `${unk} without a date (unticked). Tick any you made in ${YEAR}.`; }
+    }
+    el.dateNote.textContent = note; el.dateNote.hidden = !note;
     renderCount();
   }
   function renderCount() {
@@ -335,20 +359,17 @@
     renderCount();
     if (built) { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(build, 500); }
   }
+  function applyDefaults() {
+    const dated = anyDate();
+    for (const p of projects) if (p.checked === undefined) p.checked = p.status === 'ok' && (dated ? p.year === YEAR : true);
+  }
   el.selAll.addEventListener('click', () => {
-    projects.forEach(p => { if (p.status === 'ok') p.checked = true; });
+    projects.forEach(p => { if (p.status === 'ok' && !p.other) { p.checked = true; p.userSet = true; } });
     renderPicker(); selectionChanged();
   });
   el.selNone.addEventListener('click', () => {
-    projects.forEach(p => { p.checked = false; });
+    projects.forEach(p => { p.checked = false; p.userSet = true; });
     renderPicker(); selectionChanged();
-  });
-  el.clearAll.addEventListener('click', () => {
-    if (busy) return;
-    clearTimeout(rebuildTimer); rebuildQueued = false;
-    projects = []; order = []; items = []; built = false; byUrl.clear();
-    el.hint.hidden = true; el.findMsg.textContent = 'Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.';
-    renderPicker(); draw();
   });
 
   /* ---------- layouts ---------- */
@@ -689,26 +710,44 @@
     if (name) { ctx.font = `600 44px ${FONT}`; ctx.fillStyle = t.ink; ctx.textAlign = 'left'; ctx.fillText(name, PAD, H - FOOT / 2 + 14); }
   }
 
-  /* ---------- adding projects ---------- */
-  async function addLinks() {
-    if (busy) return;
-    const urls = parseLinks(el.manual.value);
+
+
+
+
+    const urls = [...found].slice(0, DISCOVER_MAX);
     if (!urls.length) {
-      el.findMsg.textContent = 'No project links found. They look like threadloop.app/members/name/projects/project-name.';
+      busy = false; el.find.disabled = false; el.find.textContent = 'Find 2026 projects'; renderCount();
+      el.findMsg.textContent = reached
+        ? `Reached Threadloop but found no public projects for “${user}”. Check the spelling, or add project links below.`
+        : notFound ? `No member called “${user}” was found. Check the spelling.`
+        : 'Couldn’t reach Threadloop. Check your connection and try again.';
       return;
     }
-    const fresh = urls.filter(u => !byUrl.has(u))
-      .map(url => ({ url, member: new URL(url).pathname.split('/')[2], status: 'queued', checked: true }));
-    const dupes = urls.length - fresh.length;
-    fresh.forEach(p => { projects.push(p); byUrl.set(p.url, p); order.push(p.url); });
-    el.manual.value = '';
-    el.findMsg.textContent = `Adding ${fresh.length} project${fresh.length === 1 ? '' : 's'}…` + (dupes ? ` ${dupes} already in the list.` : '');
+    projects = urls.map(url => ({ url, status: 'queued' }));
+    projects.forEach(p => byUrl.set(p.url, p));
+    order = urls.slice();
+    el.findMsg.textContent = `Found ${urls.length} public project${urls.length === 1 ? '' : 's'}. Checking each one for its date and cover photo…`;
     renderPicker();
+    await pool(projects, 4, metaTask);
+    applyDefaults(); renderPicker();
+
+    const ok = projects.filter(p => p.status === 'ok');
+    el.findMsg.textContent = !ok.length ? `Couldn’t read any of the ${urls.length} projects. Try again in a moment.`
+      : anyDate() ? `Found ${ok.length} public project${ok.length === 1 ? '' : 's'}, ${ok.filter(p => p.year === YEAR).length} from ${YEAR}. Untick any you want to leave out.`
+      : `Found ${ok.length} public project${ok.length === 1 ? '' : 's'}. Untick any you want to leave out.`;
+    busy = false; el.find.disabled = false; el.find.textContent = 'Find 2026 projects'; renderCount();
+    if (chosen().length) await build();
+  }
+
+  async function addLinks() {
+    if (busy) return;
+    const urls = parseLinks(el.manual.value).filter(u => !byUrl.has(u));
+    if (!urls.length) return;
+    const fresh = urls.map(url => ({ url, status: 'queued', checked: true, userSet: true }));
+    fresh.forEach(p => { projects.push(p); byUrl.set(p.url, p); order.push(p.url); });
+    el.manual.value = ''; el.picker.hidden = false; renderPicker();
     await pool(fresh, 4, metaTask);
     renderPicker();
-    const bad = fresh.filter(p => p.status === 'error').length;
-    el.findMsg.textContent = `Added ${fresh.length - bad} project${fresh.length - bad === 1 ? '' : 's'}.` +
-      (dupes ? ` ${dupes} already in the list.` : '') + (bad ? ` ${bad} couldn’t be read (see the list).` : '');
     if (built) selectionChanged(); else if (chosen().length) build();
   }
 
@@ -730,12 +769,7 @@
     if (rebuildQueued) { rebuildQueued = false; build(); }
   }
 
-  // Bookmark that collects project links from a Threadloop page you're logged in to.
-  const bmCode = `(()=>{const s=new Set();document.querySelectorAll('a[href]').forEach(a=>{try{const u=new URL(a.href,location.href);if(/^\\/members\\/[^/]+\\/projects\\/[^/]+\\/?$/.test(u.pathname))s.add(u.origin+u.pathname.replace(/\\/$/,''))}catch(e){}});const t=[...s].join('\\n');const done=()=>alert(s.size+' project link'+(s.size===1?'':'s')+' copied. Paste them into the collage page.');if(navigator.clipboard){navigator.clipboard.writeText(t).then(done,()=>prompt('Copy these links:',t))}else{prompt('Copy these links:',t)}})()`;
-  el.bm.href = 'javascript:' + encodeURIComponent(bmCode);
-  el.bm.addEventListener('click', e => e.preventDefault());   // it only works from the bookmarks bar
-
-  el.addLinks.addEventListener('click', addLinks);
+ el.addLinks.addEventListener('click', addLinks);
   el.build.addEventListener('click', build);
   el.shuffle.addEventListener('click', () => {
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
@@ -833,37 +867,32 @@
   summary{cursor:pointer;font-weight:600}
   summary:focus-visible{outline:3px solid var(--tape);outline-offset:1px}
   details textarea{min-height:90px;margin:8px 0}
-  .bmk{display:inline-block;padding:8px 14px;border:1.5px dashed var(--mat);border-radius:8px;
-    font-weight:600;color:var(--mat);text-decoration:none;cursor:grab}
-  details ol{margin:6px 0 10px;padding-left:20px;font-size:.9rem;color:var(--muted)}
   [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <header class="top">
   <h1>Sewn in 2026</h1>
-  <p>Paste links to your public Threadloop projects and get one collage of the cover photos.</p>
+  <p>Enter a Threadloop username to make a collage of that member’s 2026 projects.</p>
 </header>
 
 <main class="app">
   <section class="controls" aria-label="Collage settings">
-    <label for="manual">Project links</label>
-    <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/memberName/projects/projectName"></textarea>
-    <div class="buttons">
-      <button id="addLinks" class="primary" type="button">Add projects</button>
+    <label for="username">Threadloop username</label>
+    <div class="inline">
+      <input id="username" type="text" placeholder="bethb" autocomplete="off" spellcheck="false">
+      <button id="find" class="primary" type="button">Find 2026 projects</button>
     </div>
-    <p class="hint" id="findMsg">Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.</p>
+    <p class="hint" id="findMsg">Looks up that member’s public projects and keeps the ones made in 2026.</p>
 
     <div id="picker" hidden>
       <div class="pickhead">
         <strong id="pickCount" aria-live="polite"></strong>
-        <span>
-          <button id="selAll" class="linkbtn" type="button">Select all</button>
-          <button id="selNone" class="linkbtn" type="button">Select none</button>
-          <button id="clearAll" class="linkbtn" type="button">Clear list</button>
-        </span>
+        <span><button id="selAll" class="linkbtn" type="button">Select all</button><button id="selNone" class="linkbtn" type="button">Select none</button></span>
       </div>
+      <p class="hint" id="dateNote" hidden></p>
       <ul id="plist" class="plist"></ul>
+      <details id="otherBox" hidden><summary id="otherSum"></summary><ul id="olist" class="plist"></ul></details>
     </div>
 
     <div class="buttons">
@@ -873,6 +902,11 @@
     </div>
     <p id="hint" hidden></p>
 
+    <details>
+      <summary>Add projects by link</summary>
+      <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/bethb/projects/first-sew-lagan-coat"></textarea>
+      <button id="addLinks" type="button">Add links</button>
+    </details>
 
     <div class="options">
       <div class="field">
@@ -911,7 +945,7 @@
       </div>
       <div class="field wide">
         <label for="title">Title</label>
-        <input id="title" type="text" value="2026 Sewing Highlights" maxlength="40">
+        <input id="title" type="text" value="Sewn in 2026" maxlength="40">
       </div>
       <div class="field">
         <label for="subtitle">Subtitle</label>
@@ -927,7 +961,7 @@
   </section>
 
   <section class="stage" aria-label="Collage preview">
-    <div id="empty"><strong>Your collage shows up here</strong>Paste some project links, then choose Add projects.</div>
+    <div id="empty"><strong>Your collage shows up here</strong>Enter a username, then choose Find 2026 projects.</div>
     <canvas id="canvas" hidden role="img" aria-label="Collage of 2026 sewing project cover photos"></canvas>
   </section>
 </main>
@@ -940,8 +974,8 @@
   const FONT = '"Bricolage Grotesque"';
   const $ = s => document.querySelector(s);
   const el = {};
-  ['manual','addLinks','findMsg','picker','pickCount','selAll','selNone','clearAll','plist','bm',
-   'build','shuffle','download','hint','canvas','empty','layout','header','theme',
+  ['username','find','findMsg','picker','pickCount','selAll','selNone','dateNote','plist','olist','otherBox','otherSum',
+   'manual','addLinks','build','shuffle','download','hint','canvas','empty','layout','header','theme',
    'title','subtitle','name','rounded','captions'].forEach(id => el[id] = $('#' + id));
 
   const THEMES = {
@@ -959,6 +993,7 @@
 
   /* ---------- helpers ---------- */
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const YEAR = 2026, DISCOVER_MAX = 150;
   const byUrl = new Map();
 
   function parseLinks(text) {
@@ -967,7 +1002,7 @@
     for (const raw of found) {
       try {
         const u = new URL(raw.replace(/[),.;]+$/, ''));
-        if (!/^(www\.)?threadloop\.app$/.test(u.hostname) || !/^\/members\/[^/]+\/projects\/[^/]+\/?$/.test(u.pathname)) continue;
+        if (!/^(www\.)?threadloop\.app$/.test(u.hostname) || !/\/projects\/[^/]+/.test(u.pathname)) continue;
         const k = 'https://threadloop.app' + u.pathname.replace(/\/$/, '');
         if (!seen.has(k)) { seen.add(k); out.push(k); }
       } catch {}
@@ -1009,18 +1044,39 @@
     }));
   }
 
+  // Creation date, only from explicit structured data. Returns null when the page doesn't say.
+  function pickDate(doc) {
+    const mv = sel => doc.querySelector(sel)?.getAttribute('content');
+    let v = mv('meta[property="article:published_time"]') || mv('meta[property="og:article:published_time"]') ||
+            mv('meta[name="date"]') || mv('meta[itemprop="datePublished"]') || mv('meta[itemprop="dateCreated"]');
+    if (!v) {
+      for (const sc of doc.querySelectorAll('script[type="application/ld+json"]')) {
+        try { const j = JSON.parse(sc.textContent), o = Array.isArray(j) ? j[0] : j; v = o?.datePublished || o?.dateCreated; if (v) break; } catch {}
+      }
+    }
+    if (!v) return null;
+    const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return { y: +m[1], text: `${m[1]}-${m[2]}-${m[3]}` };
+    const d = new Date(v);
+    return isNaN(d) ? null : { y: d.getUTCFullYear(), text: d.toISOString().slice(0, 10) };
+  }
+  const fmtDate = t => new Date(t + 'T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+
   async function loadMeta(p) {
     let html;
     try { html = await (await fetchResp(p.url)).text(); }
     catch (e) { throw new Error(e.status === 404 ? 'Page not found' : 'Couldn’t load the project page'); }
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const meta = n => doc.querySelector(`meta[property="${n}"],meta[name="${n}"]`)?.getAttribute('content');
+    const user = new URL(p.url).pathname.split('/')[2] || '';
     let title = (meta('og:title') || doc.title || '').replace(/\s*\|\s*Threadloop$/i, '').trim();
-    const t1 = title.replace(new RegExp(`\\s+by\\s+${esc(p.member)}$`, 'i'), '');
+    const t1 = title.replace(new RegExp(`\\s+by\\s+${esc(user)}$`, 'i'), '');
     title = t1 !== title ? t1 : title.replace(/\s+by\s+\S+$/, '');
     p.title = title.trim() || slugOf(p.url);
     const img = meta('og:image');
-    if (!img) throw new Error('No cover photo (the project may be private)');
+    const d = pickDate(doc);
+    p.year = d ? d.y : null; p.date = d ? d.text : null;
+    if (!img) throw new Error('No cover photo (may be private)');
     p.imageUrl = new URL(img, p.url).href;
   }
   async function metaTask(p) {
@@ -1038,12 +1094,13 @@
 
   /* ---------- project picker ---------- */
   const chosen = () => order.map(u => byUrl.get(u)).filter(p => p && p.checked && p.status === 'ok');
+  const anyDate = () => projects.some(p => p.year != null);
 
   function makeLi(p) {
     const li = document.createElement('li'); li.className = 'pitem';
     const lab = document.createElement('label');
     const cb = document.createElement('input'); cb.type = 'checkbox';
-    cb.addEventListener('change', () => { p.checked = cb.checked; selectionChanged(); });
+    cb.addEventListener('change', () => { p.checked = cb.checked; p.userSet = true; selectionChanged(); });
     const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
     const txt = document.createElement('span'); txt.className = 'ptxt';
     const t = document.createElement('b'), sm = document.createElement('small');
@@ -1060,13 +1117,30 @@
       : p.status !== 'ok' ? 'Reading project…'
       : p.fetching ? 'Fetching photo…'
       : p.imgFailed ? 'Couldn’t load the photo. Choose Build collage to retry.'
-      : `by ${p.member}`;
+      : p.date ? fmtDate(p.date) : 'Date unknown';
     e.li.classList.toggle('err', p.status === 'error' || !!p.imgFailed);
   }
   function renderPicker() {
     el.picker.hidden = !projects.length;
-    projects.forEach(p => refreshLi(p));
-    el.plist.replaceChildren(...projects.map(p => p.li.li));
+    const dated = anyDate(), main = [], other = [];
+    for (const p of projects) {
+      refreshLi(p);
+      p.other = p.status === 'ok' && dated && p.year != null && p.year !== YEAR;
+      (p.other ? other : main).push(p.li.li);
+    }
+    el.plist.replaceChildren(...main);
+    el.olist.replaceChildren(...other);
+    el.otherBox.hidden = !other.length;
+    el.otherSum.textContent = `Other years (${other.length})`;
+
+    const loading = projects.some(p => p.status === 'queued' || p.status === 'loading');
+    const ok = projects.filter(p => p.status === 'ok');
+    let note = '';
+    if (!loading && ok.length) {
+      if (!dated) note = `Threadloop doesn’t show creation dates on public project pages, so I can’t tell which projects are from ${YEAR}. All of them are ticked. Untick any you don’t want.`;
+      else { const unk = ok.filter(p => p.year == null).length; if (unk) note = `${unk} without a date (unticked). Tick any you made in ${YEAR}.`; }
+    }
+    el.dateNote.textContent = note; el.dateNote.hidden = !note;
     renderCount();
   }
   function renderCount() {
@@ -1079,20 +1153,17 @@
     renderCount();
     if (built) { clearTimeout(rebuildTimer); rebuildTimer = setTimeout(build, 500); }
   }
+  function applyDefaults() {
+    const dated = anyDate();
+    for (const p of projects) if (p.checked === undefined) p.checked = p.status === 'ok' && (dated ? p.year === YEAR : true);
+  }
   el.selAll.addEventListener('click', () => {
-    projects.forEach(p => { if (p.status === 'ok') p.checked = true; });
+    projects.forEach(p => { if (p.status === 'ok' && !p.other) { p.checked = true; p.userSet = true; } });
     renderPicker(); selectionChanged();
   });
   el.selNone.addEventListener('click', () => {
-    projects.forEach(p => { p.checked = false; });
+    projects.forEach(p => { p.checked = false; p.userSet = true; });
     renderPicker(); selectionChanged();
-  });
-  el.clearAll.addEventListener('click', () => {
-    if (busy) return;
-    clearTimeout(rebuildTimer); rebuildQueued = false;
-    projects = []; order = []; items = []; built = false; byUrl.clear();
-    el.hint.hidden = true; el.findMsg.textContent = 'Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.';
-    renderPicker(); draw();
   });
 
   /* ---------- layouts ---------- */
@@ -1433,26 +1504,86 @@
     if (name) { ctx.font = `600 44px ${FONT}`; ctx.fillStyle = t.ink; ctx.textAlign = 'left'; ctx.fillText(name, PAD, H - FOOT / 2 + 14); }
   }
 
-  /* ---------- adding projects ---------- */
-  async function addLinks() {
+  /* ---------- find a member's public projects ---------- */
+  async function findProjects() {
     if (busy) return;
-    const urls = parseLinks(el.manual.value);
+    let user = el.username.value.trim().replace(/^@/, '');
+    const m = user.match(/threadloop\.app\/members\/([^/?#\s]+)/i);
+    if (m) user = decodeURIComponent(m[1]);
+    if (!/^[\w.-]{1,40}$/.test(user)) { el.findMsg.textContent = 'Enter a Threadloop username, like bethb.'; return; }
+
+    busy = true; el.find.disabled = true; el.find.textContent = 'Searching…'; el.hint.hidden = true;
+    clearTimeout(rebuildTimer); rebuildQueued = false; built = false;
+    items = []; projects = []; order = []; byUrl.clear(); renderPicker(); draw();
+    el.findMsg.textContent = 'Looking for public projects…';
+
+    const memberPath = `/members/${user.toLowerCase()}`;
+    const projRe = new RegExp(`^${esc(memberPath)}/projects/[^/]+$`, 'i');
+    const found = new Set();
+    let reached = false, notFound = false;
+
+    async function crawl(start) {
+      const queue = [start], seen = new Set(); let pages = 0;
+      while (queue.length && pages < 12) {
+        const url = queue.shift();
+        if (seen.has(url)) continue;
+        seen.add(url);
+        let html;
+        try { html = await (await fetchResp(url)).text(); }
+        catch (e) { if (e.status === 404) notFound = true; continue; }
+        pages++; reached = true;
+        el.findMsg.textContent = `Looking for public projects… ${found.size} so far`;
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const add = raw => {
+          let u; try { u = new URL(raw, url); } catch { return; }
+          if (!/^(www\.)?threadloop\.app$/.test(u.hostname)) return;
+          const p = u.pathname.replace(/\/$/, '');
+          if (projRe.test(p)) found.add('https://threadloop.app' + p);
+          else if (p.toLowerCase() === memberPath || p.toLowerCase() === memberPath + '/projects') {
+            u.hash = ''; if (!seen.has(u.href)) queue.push(u.href);   // list pages and pagination
+          }
+        };
+        doc.querySelectorAll('a[href]').forEach(a => add(a.getAttribute('href')));
+        doc.querySelectorAll('turbo-frame[src]').forEach(f => add(f.getAttribute('src')));
+      }
+    }
+    await crawl(`https://threadloop.app${memberPath}/projects`);
+    if (!found.size) await crawl(`https://threadloop.app${memberPath}`);
+
+    const urls = [...found].slice(0, DISCOVER_MAX);
     if (!urls.length) {
-      el.findMsg.textContent = 'No project links found. They look like threadloop.app/members/name/projects/project-name.';
+      busy = false; el.find.disabled = false; el.find.textContent = 'Find 2026 projects'; renderCount();
+      el.findMsg.textContent = reached
+        ? `Reached Threadloop but found no public projects for “${user}”. Check the spelling, or add project links below.`
+        : notFound ? `No member called “${user}” was found. Check the spelling.`
+        : 'Couldn’t reach Threadloop. Check your connection and try again.';
       return;
     }
-    const fresh = urls.filter(u => !byUrl.has(u))
-      .map(url => ({ url, member: new URL(url).pathname.split('/')[2], status: 'queued', checked: true }));
-    const dupes = urls.length - fresh.length;
-    fresh.forEach(p => { projects.push(p); byUrl.set(p.url, p); order.push(p.url); });
-    el.manual.value = '';
-    el.findMsg.textContent = `Adding ${fresh.length} project${fresh.length === 1 ? '' : 's'}…` + (dupes ? ` ${dupes} already in the list.` : '');
+    projects = urls.map(url => ({ url, status: 'queued' }));
+    projects.forEach(p => byUrl.set(p.url, p));
+    order = urls.slice();
+    el.findMsg.textContent = `Found ${urls.length} public project${urls.length === 1 ? '' : 's'}. Checking each one for its date and cover photo…`;
     renderPicker();
+    await pool(projects, 4, metaTask);
+    applyDefaults(); renderPicker();
+
+    const ok = projects.filter(p => p.status === 'ok');
+    el.findMsg.textContent = !ok.length ? `Couldn’t read any of the ${urls.length} projects. Try again in a moment.`
+      : anyDate() ? `Found ${ok.length} public project${ok.length === 1 ? '' : 's'}, ${ok.filter(p => p.year === YEAR).length} from ${YEAR}. Untick any you want to leave out.`
+      : `Found ${ok.length} public project${ok.length === 1 ? '' : 's'}. Untick any you want to leave out.`;
+    busy = false; el.find.disabled = false; el.find.textContent = 'Find 2026 projects'; renderCount();
+    if (chosen().length) await build();
+  }
+
+  async function addLinks() {
+    if (busy) return;
+    const urls = parseLinks(el.manual.value).filter(u => !byUrl.has(u));
+    if (!urls.length) return;
+    const fresh = urls.map(url => ({ url, status: 'queued', checked: true, userSet: true }));
+    fresh.forEach(p => { projects.push(p); byUrl.set(p.url, p); order.push(p.url); });
+    el.manual.value = ''; el.picker.hidden = false; renderPicker();
     await pool(fresh, 4, metaTask);
     renderPicker();
-    const bad = fresh.filter(p => p.status === 'error').length;
-    el.findMsg.textContent = `Added ${fresh.length - bad} project${fresh.length - bad === 1 ? '' : 's'}.` +
-      (dupes ? ` ${dupes} already in the list.` : '') + (bad ? ` ${bad} couldn’t be read (see the list).` : '');
     if (built) selectionChanged(); else if (chosen().length) build();
   }
 
@@ -1474,11 +1605,8 @@
     if (rebuildQueued) { rebuildQueued = false; build(); }
   }
 
-  // Bookmark that collects project links from a Threadloop page you're logged in to.
-  const bmCode = `(()=>{const s=new Set();document.querySelectorAll('a[href]').forEach(a=>{try{const u=new URL(a.href,location.href);if(/^\\/members\\/[^/]+\\/projects\\/[^/]+\\/?$/.test(u.pathname))s.add(u.origin+u.pathname.replace(/\\/$/,''))}catch(e){}});const t=[...s].join('\\n');const done=()=>alert(s.size+' project link'+(s.size===1?'':'s')+' copied. Paste them into the collage page.');if(navigator.clipboard){navigator.clipboard.writeText(t).then(done,()=>prompt('Copy these links:',t))}else{prompt('Copy these links:',t)}})()`;
-  el.bm.href = 'javascript:' + encodeURIComponent(bmCode);
-  el.bm.addEventListener('click', e => e.preventDefault());   // it only works from the bookmarks bar
-
+  el.find.addEventListener('click', findProjects);
+  el.username.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); findProjects(); } });
   el.addLinks.addEventListener('click', addLinks);
   el.build.addEventListener('click', build);
   el.shuffle.addEventListener('click', () => {
