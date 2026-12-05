@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sewn in 2026: Threadloop collage maker</title>
+<title>Threadloop collage maker</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
@@ -74,30 +74,34 @@
   .ptxt b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .ptxt small{color:var(--muted)}
   .pitem.err small{color:var(--pin);font-weight:600}
-  details{border-top:1.5px solid var(--line);padding-top:12px}
-  summary{cursor:pointer;font-weight:600}
-  summary:focus-visible{outline:3px solid var(--tape);outline-offset:1px}
-  details textarea{min-height:90px;margin:8px 0}
-  .bmk{display:inline-block;padding:8px 14px;border:1.5px dashed var(--mat);border-radius:8px;
-    font-weight:600;color:var(--mat);text-decoration:none;cursor:grab}
-  details ol{margin:6px 0 10px;padding-left:20px;font-size:.9rem;color:var(--muted)}
+  .upload{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px;
+    border:1.5px dashed var(--line);border-radius:8px}
+  .upload.over{border-color:var(--mat);background:#fff}
   [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <header class="top">
-  <h1>Sewn in 2026</h1>
-  <p>Paste links to your public Threadloop projects and get one collage of the cover photos.</p>
+  <h1>Threadloop collage maker</h1>
+  <p>Paste links to public Threadloop projects, add your own photos, and get one collage.</p>
 </header>
 
 <main class="app">
   <section class="controls" aria-label="Collage settings">
     <label for="manual">Project links</label>
-    <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/memberName/projects/projectName"></textarea>
+    <textarea id="manual" spellcheck="false" placeholder="https://threadloop.app/members/bethb/projects/first-sew-lagan-coat"></textarea>
     <div class="buttons">
       <button id="addLinks" class="primary" type="button">Add projects</button>
     </div>
     <p class="hint" id="findMsg">Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.</p>
+
+    <label for="pick">Your own photos</label>
+    <div class="upload" id="drop">
+      <input id="files" type="file" accept="image/*" multiple hidden>
+      <button id="pick" type="button">Upload photos</button>
+      <span class="hint">or drop images here</span>
+    </div>
+    <p class="hint" id="upMsg">Photos stay in your browser and are never uploaded anywhere. JPG, PNG and WebP work everywhere; some formats, such as HEIC, only open in certain browsers.</p>
 
     <div id="picker" hidden>
       <div class="pickhead">
@@ -117,18 +121,6 @@
       <button id="download" type="button" disabled>Download PNG</button>
     </div>
     <p id="hint" hidden></p>
-
-    <details>
-      <summary>Collect all your links at once</summary>
-      <p class="hint">Threadloop only shows member and shared-project lists to logged-in members, so this page can’t look them up for you. This bookmark collects the links from a list you’re viewing instead.</p>
-      <ol>
-        <li>Drag the button below to your bookmarks bar.</li>
-        <li>Log in to Threadloop, open Shared projects and filter by your name under Members.</li>
-        <li>Click the bookmark. It copies every project link on that page. Repeat for each page of results.</li>
-        <li>Paste the links into the box above.</li>
-      </ol>
-      <a id="bm" class="bmk" href="#">Copy Threadloop project links</a>
-    </details>
 
     <div class="options">
       <div class="field">
@@ -167,7 +159,7 @@
       </div>
       <div class="field wide">
         <label for="title">Title</label>
-        <input id="title" type="text" value="Sewn in 2026" maxlength="40">
+        <input id="title" type="text" value="My sewing projects" maxlength="40">
       </div>
       <div class="field">
         <label for="subtitle">Subtitle</label>
@@ -183,8 +175,8 @@
   </section>
 
   <section class="stage" aria-label="Collage preview">
-    <div id="empty"><strong>Your collage shows up here</strong>Paste some project links, then choose Add projects.</div>
-    <canvas id="canvas" hidden role="img" aria-label="Collage of 2026 sewing project cover photos"></canvas>
+    <div id="empty"><strong>Your collage shows up here</strong>Paste project links or upload your own photos to get started.</div>
+    <canvas id="canvas" hidden role="img" aria-label="Collage of sewing project photos"></canvas>
   </section>
 </main>
 
@@ -196,7 +188,7 @@
   const FONT = '"Bricolage Grotesque"';
   const $ = s => document.querySelector(s);
   const el = {};
-  ['manual','addLinks','findMsg','picker','pickCount','selAll','selNone','clearAll','plist','bm',
+  ['manual','addLinks','findMsg','picker','pickCount','selAll','selNone','clearAll','plist','files','pick','drop','upMsg',
    'build','shuffle','download','hint','canvas','empty','layout','header','theme',
    'title','subtitle','name','rounded','captions'].forEach(id => el[id] = $('#' + id));
 
@@ -316,7 +308,7 @@
       : p.status !== 'ok' ? 'Reading project…'
       : p.fetching ? 'Fetching photo…'
       : p.imgFailed ? 'Couldn’t load the photo. Choose Build collage to retry.'
-      : `by ${p.member}`;
+      : p.local ? 'Your photo' : `by ${p.member}`;
     e.li.classList.toggle('err', p.status === 'error' || !!p.imgFailed);
   }
   function renderPicker() {
@@ -346,6 +338,7 @@
   el.clearAll.addEventListener('click', () => {
     if (busy) return;
     clearTimeout(rebuildTimer); rebuildQueued = false;
+    projects.forEach(p => { if (p.local) URL.revokeObjectURL(p.imageUrl); });
     projects = []; order = []; items = []; built = false; byUrl.clear();
     el.hint.hidden = true; el.findMsg.textContent = 'Paste public project links, one per line. Each is added to the list below, where you tick the ones to include.';
     renderPicker(); draw();
@@ -630,7 +623,7 @@
     ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 
     drawBackground(ctx, t, H);
-    HEADERS[el.header.value](ctx, t, el.title.value.trim() || 'Sewn in 2026',
+    HEADERS[el.header.value](ctx, t, el.title.value.trim() || 'My sewing projects',
       el.subtitle.value.trim() || `${n} project${n === 1 ? '' : 's'}`);
 
     const rad = el.rounded.checked ? 22 : 0;
@@ -712,6 +705,46 @@
     if (built) selectionChanged(); else if (chosen().length) build();
   }
 
+  /* ---------- your own photos ---------- */
+  let localId = 0;
+  const MAX_SIDE = 1600;   // keeps memory use sensible with big phone photos
+  async function localTask(p) {
+    p.status = 'loading'; refreshLi(p);
+    try {
+      const bmp = await createImageBitmap(p.file);
+      const k = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+      if (k < 1) {
+        p.bitmap = await createImageBitmap(bmp, { resizeWidth: Math.round(bmp.width * k), resizeHeight: Math.round(bmp.height * k), resizeQuality: 'high' });
+        bmp.close();
+      } else p.bitmap = bmp;
+      p.status = 'ok';
+    } catch {
+      p.status = 'error'; p.error = 'Couldn’t read this image. Try a JPG, PNG or WebP.'; p.checked = false;
+    }
+    p.file = null;
+    renderPicker();
+  }
+  async function addFiles(fileList) {
+    if (busy) return;
+    const files = [...fileList].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|avif|heic|heif)$/i.test(f.name));
+    if (!files.length) { el.upMsg.textContent = 'No image files found in that selection.'; return; }
+    const fresh = files.map(file => ({
+      url: `local:${++localId}`, local: true, file, status: 'queued', checked: true,
+      title: file.name.replace(/\.[^.]+$/, ''), imageUrl: URL.createObjectURL(file)
+    }));
+    fresh.forEach(p => { projects.push(p); byUrl.set(p.url, p); order.push(p.url); });
+    renderPicker();
+    await pool(fresh, 2, localTask);
+    const bad = fresh.filter(p => p.status === 'error').length;
+    el.upMsg.textContent = `Added ${fresh.length - bad} photo${fresh.length - bad === 1 ? '' : 's'}.` + (bad ? ` ${bad} couldn’t be read (see the list).` : '');
+    if (built) selectionChanged(); else if (chosen().length) build();
+  }
+  el.pick.addEventListener('click', () => el.files.click());
+  el.files.addEventListener('change', () => { addFiles(el.files.files); el.files.value = ''; });
+  ['dragenter', 'dragover'].forEach(ev => el.drop.addEventListener(ev, e => { e.preventDefault(); el.drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => el.drop.addEventListener(ev, e => { e.preventDefault(); el.drop.classList.remove('over'); }));
+  el.drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
   /* ---------- actions ---------- */
   async function build() {
     if (busy) { rebuildQueued = true; return; }
@@ -730,11 +763,6 @@
     if (rebuildQueued) { rebuildQueued = false; build(); }
   }
 
-  // Bookmark that collects project links from a Threadloop page you're logged in to.
-  const bmCode = `(()=>{const s=new Set();document.querySelectorAll('a[href]').forEach(a=>{try{const u=new URL(a.href,location.href);if(/^\\/members\\/[^/]+\\/projects\\/[^/]+\\/?$/.test(u.pathname))s.add(u.origin+u.pathname.replace(/\\/$/,''))}catch(e){}});const t=[...s].join('\\n');const done=()=>alert(s.size+' project link'+(s.size===1?'':'s')+' copied. Paste them into the collage page.');if(navigator.clipboard){navigator.clipboard.writeText(t).then(done,()=>prompt('Copy these links:',t))}else{prompt('Copy these links:',t)}})()`;
-  el.bm.href = 'javascript:' + encodeURIComponent(bmCode);
-  el.bm.addEventListener('click', e => e.preventDefault());   // it only works from the bookmarks bar
-
   el.addLinks.addEventListener('click', addLinks);
   el.build.addEventListener('click', build);
   el.shuffle.addEventListener('click', () => {
@@ -742,7 +770,7 @@
     items = chosen().slice(0, MAX).filter(p => p.bitmap); draw();
   });
   el.download.addEventListener('click', () => el.canvas.toBlob(b => {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'sewing-2026-collage.png'; a.click();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'sewing-collage.png'; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }, 'image/png'));
 
